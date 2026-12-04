@@ -32,3 +32,7 @@ sec_accepted.json
 *.jsonl
 logs/
 tests/.last_results.json
+
+# --- runtime backups (real site data) and cluster manifests (host paths, site terms): never in git ---
+backups/
+k8s/

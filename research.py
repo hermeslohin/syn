@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""netmon event research: researches ONE event a person sent to research. Never scheduled.
+"""Syn event research: researches ONE event a person sent to research. Never scheduled.
 
 Started only by the dashboard's Send to research button (host broker -> research.py --event ID), or by hand:
     research.py --event ID [--max-batches N]
@@ -19,7 +19,7 @@ import agent  # noqa: E402
 import llm_providers as LP  # noqa: E402
 import research_cfg as RC  # noqa: E402
 
-VIA = "netmon research"
+VIA = "Syn research"
 VERDICTS = ("malicious", "suspicious", "needs-review", "benign", "expected")
 PRIOS = ("Investigate", "Review", "Info")
 

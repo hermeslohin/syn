@@ -1,4 +1,4 @@
-"""Web Push for urgent netmon alerts.
+"""Web Push for urgent Syn alerts.
 
 The 15-min watcher (watch.py, on the host) writes fresh alerts to the SQLite `alerts` table. A background thread here
 picks up rows with pushed=0 and sends them as Web Push notifications (VAPID, RFC 8030/8291/8292) to every browser that

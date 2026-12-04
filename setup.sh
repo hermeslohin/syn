@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# netmon first-time setup. Safe to re-run: never overwrites existing config, secrets or data.
+# Syn first-time setup. Safe to re-run: never overwrites existing config, secrets or data.
 #   ./setup.sh            prepare config, folders, TLS cert, dashboard login, host secrets file and systemd units
 #   ./setup.sh --check    only report what is present / missing
 # Full guide: docs/SETUP.md
@@ -46,7 +46,7 @@ done
 
 echo "== host secrets ($SECRETS)"
 if [ ! -f "$SECRETS" ] && [ $CHECK = 0 ]; then
-  umask 077; printf '# netmon host secrets (KEY=value). Dashboard settings (Configuration > Integrations) take precedence.\nES_API_KEY=\nUNIFI_API_KEY=\n' > "$SECRETS"
+  umask 077; printf '# Syn host secrets (KEY=value). Dashboard settings (Configuration > Integrations) take precedence.\nES_API_KEY=\nUNIFI_API_KEY=\n' > "$SECRETS"
   warn "created $SECRETS - add the read-only Elasticsearch API key (docs/SETUP.md step 3)"
 fi
 if grep -q '^ES_API_KEY=.\+' "$SECRETS" 2>/dev/null; then ok "Elasticsearch API key"
@@ -58,7 +58,7 @@ echo "== dashboard TLS certificate"
 if [ -f "$NM/dashboard/certs/dashboard.crt" ]; then ok "dashboard/certs/dashboard.crt"
 elif [ $CHECK = 1 ]; then bad "no certificate"
 else
-  openssl req -x509 -newkey rsa:3072 -nodes -days 825 -subj "/CN=netmon" \
+  openssl req -x509 -newkey rsa:3072 -nodes -days 825 -subj "/CN=Syn" \
     -addext "subjectAltName=DNS:localhost,IP:127.0.0.1" \
     -keyout "$NM/dashboard/certs/dashboard.key" -out "$NM/dashboard/certs/dashboard.crt" 2>/dev/null
   chmod 600 "$NM/dashboard/certs/dashboard.key"; chmod 644 "$NM/dashboard/certs/dashboard.crt"

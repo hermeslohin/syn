@@ -5,7 +5,7 @@ One row per (day, scope, metric) in table vuln_hist (netmon.db). The scheduler r
 (job "vulnhist", 06:00 UTC, after the 04:00 image scan); a re-run the same day overwrites that day's rows.
 
 Scopes and metrics:
-  fixlist             open Fix list items (dashboard issue tracker incl. netmon software-scan findings):
+  fixlist             open Fix list items (dashboard issue tracker incl. Syn software-scan findings):
                       total, critical, high, medium, low, info
   k8s_cis|<cluster>   CIS Kubernetes benchmark (kube_cis.latest): fail, warn, pass, manual, accepted
   k8s_cve|<cluster>   distinct CVE ids in the running container images (kube_images Trivy scan):
@@ -190,7 +190,7 @@ def backfill(c=None):
             if day not in have.get("fixlist", set()):
                 m = _fixlist_as_of(sid)
                 end = day + "T23:59:59"
-                for sev, first, fixed, _status in sec:  # netmon software scan findings open at the end of that day
+                for sev, first, fixed, _status in sec:  # Syn software scan findings open at the end of that day
                     if first and first[:19] <= end and (not fixed or fixed[:19] > end) and (sev or "").lower() in m:
                         m[sev.lower()] += 1
                 m["total"] = sum(m[s] for s in SEVS)

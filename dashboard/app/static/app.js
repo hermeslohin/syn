@@ -1,4 +1,4 @@
-/* netmon dashboard SPA — vanilla JS + Chart.js */
+/* Syn dashboard SPA — vanilla JS + Chart.js */
 "use strict";
 
 // Endpoint (Elastic agent) hostname -> IP hints, from the server's site config (/api/site; never hard-coded here).
@@ -1182,7 +1182,7 @@ async function vulnTrendFixlistCard() {
   let H; try { H = await api("/api/vulnhist?kind=fixlist"); } catch (e) { return card("Open items over time", `<div class="muted">${esc(String(e.message || e))}</div>`); }
   if (!(H.days || []).length) return card("Open items over time", `<div class="muted">No daily counts yet: the scheduler records them every day at 06:00 UTC.</div>`);
   const c = chartCard("Open items over time", vulnTrendCfg(H, "", VULN_SEV_LINES));
-  c.insertAdjacentHTML("beforeend", `<div class="muted small">Open Fix list items per day by severity (the same list as below, including netmon's own software scan findings). Recorded once a day at 06:00 UTC; dashed parts were rebuilt from the stored review runs, from before daily recording began. Click a legend entry to hide a line.</div>`);
+  c.insertAdjacentHTML("beforeend", `<div class="muted small">Open Fix list items per day by severity (the same list as below, including Syn's own software scan findings). Recorded once a day at 06:00 UTC; dashed parts were rebuilt from the stored review runs, from before daily recording began. Click a legend entry to hide a line.</div>`);
   return c;
 }
 
@@ -1299,7 +1299,7 @@ function suppressRulesCard() {
     const IR = (D.ids_rules || []).map((r) => rowH(`IDS: <b>${esc(r.sig)}</b> · host: <b>${esc(r.host || "all hosts")}</b>`, esc(r.by || ""), "idssup-rm", r.id)).join("");
     const SR = (D.seg_rules || []).map((r) => rowH(`segmentation: <b>${esc(r.src || "any")}</b> → <b>${esc(r.dst || "any")}</b> : ports <b>${esc(r.ports || "any")}</b>`, esc(r.by || ""), "segsup-rm", r.id)).join("");
     box.innerHTML = `<div><b>📋 Signature rules (${(D.rules || []).length})</b>${NR || '<div class="muted">No suppress rules.</div>'}</div>`
-      + (IR ? `<div class="idssup-rules" style="margin-top:10px"><b>📋 IDS signature rules (${D.ids_rules.length})</b> <span class="muted">hidden everywhere in netmon</span>${IR}</div>` : "")
+      + (IR ? `<div class="idssup-rules" style="margin-top:10px"><b>📋 IDS signature rules (${D.ids_rules.length})</b> <span class="muted">hidden everywhere in Syn</span>${IR}</div>` : "")
       + (SR ? `<div class="segsup-rules" style="margin-top:10px"><b>📋 Segmentation rules (${D.seg_rules.length})</b> <span class="muted">matching flows are hidden and not correlated</span>${SR}</div>` : "");
     const wire = (sel, field, q) => { for (const b of box.querySelectorAll(sel)) b.onclick = async () => { if (!confirm(q)) return;
       try { await apiPost("/api/llm/review-limits", { [field]: +b.dataset.id }); S.acks = await api("/api/acks").catch(() => S.acks); S.corr = null; redo(); } catch (e) { alert(e.message || e); } }; };
@@ -1785,13 +1785,13 @@ function backdropClose(d, close) {
 window.backdropClose = backdropClose;
 const touchUI = () => matchMedia("(pointer: coarse)").matches;
 window.touchUI = touchUI;
-function idsSupBtn(x) { return S.me && ["admin", "defender"].includes(S.me.role) ? `<button type="button" class="sup-btn ids-sup" data-sig="${esc(x.name)}" title="Suppress this IDS signature: hidden everywhere in netmon (Security Onion and UniFi are not changed)" aria-label="Suppress"><i class="ic ic-ban" aria-hidden="true"></i></button>` : ""; }
+function idsSupBtn(x) { return S.me && ["admin", "defender"].includes(S.me.role) ? `<button type="button" class="sup-btn ids-sup" data-sig="${esc(x.name)}" title="Suppress this IDS signature: hidden everywhere in Syn (Security Onion and UniFi are not changed)" aria-label="Suppress"><i class="ic ic-ban" aria-hidden="true"></i></button>` : ""; }
 document.addEventListener("click", (e) => {
   const b = e.target.closest(".ids-sup"); if (!b) return;
   const d = document.createElement("div"); d.className = "modal-back";
   d.innerHTML = `<div class="modal" role="dialog" aria-modal="true">
     <h3>🚫 Suppress IDS signature</h3>
-    <div class="small muted" style="margin-bottom:8px">The signature is hidden everywhere in netmon (Posture, correlation, AI pipeline). Security Onion and UniFi are not changed. Leave Host empty for <b>all hosts</b>, or enter one IP (<span class="mono">*</span> allowed) to hide it only for that host. Remove the rule under Settings → Configuration → Suppress rules.</div>
+    <div class="small muted" style="margin-bottom:8px">The signature is hidden everywhere in Syn (Posture, correlation, AI pipeline). Security Onion and UniFi are not changed. Leave Host empty for <b>all hosts</b>, or enter one IP (<span class="mono">*</span> allowed) to hide it only for that host. Remove the rule under Settings → Configuration → Suppress rules.</div>
     <div class="form-grid"><label>Signature</label><input class="is-sig"><label>Host (optional)</label><input class="is-host" placeholder="all hosts"></div>
     <div class="actions"><button type="button" class="is-ok primary">Suppress</button><button type="button" class="is-cancel">Cancel</button><span class="small is-msg"></span></div></div>`;
   document.body.appendChild(d);

@@ -33,6 +33,7 @@ what a role can't use. Hiding a button is never the protection.
 | Add / delete users, reset passwords, change roles, assign devices | ✓ | ✗ | ✗ |
 | Integrations (Elasticsearch, UniFi, web search): view and change | ✓ | ✗ | ✗ |
 | Audit log (More → Audit log): read, set its Elasticsearch key | ✓ | ✗ | ✗ |
+| Model-training status page (`/training`, written by the training tools into the state folder) | ✓ | ✗ | ✗ |
 | Auto-close settings, review-job schedule, "Run now" / Pause, event research limits, reopen auto-closed | ✓ | ✗ | ✗ |
 | AI providers and API keys, AI models (event reviewer / review job, event research, chat), Elasticsearch-search switches (event reviewer, event research and Ask AI), notes per event | ✓ | ✗ | ✗ |
 
@@ -110,7 +111,7 @@ docker exec -it netmon-dashboard python /app/server.py set-password <user>
 Denied requests are logged to the container log as `access denied: <user> (<role>) POST <path>`. Role changes, user
 adds and deletes are logged as `user admin: …`.
 
-Everything is also written to the **audit log** (`dashboard/app/audit.py`, Elasticsearch index `logs-netmon`, page More →
+Everything is also written to the **audit log** (`dashboard/app/audit.py`, Elasticsearch index `logs-syn`, page More →
 Audit log): every sign-in attempt, every POST (with its parameters, secrets redacted), page views, report downloads,
 audit-log reads, every refused request (403), console user changes (`server.py add-user / set-role / set-password`),
 and every conversation between the dashboard and an AI model (prompt, answer, model, tokens, time). See

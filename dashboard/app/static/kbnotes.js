@@ -1,5 +1,5 @@
 // Notes knowledge base (kb.py): host/device notes (written mostly by the AI, people may add/delete) shown on the host
-// and endpoint pages and on the Notes page, plus people's event notes behind the 📝 button next to every event's
+// and endpoint pages, plus people's event notes behind the 📝 button next to every event's
 // Related count (related.js adds the button). The AI reads both before deciding (the review job, event research, correlation
 // event reviewer, chat assistant).
 (() => {
@@ -36,6 +36,32 @@
     dev: ["💻", "device (MAC or host)"], find: [`<i class="ic ic-compass" aria-hidden="true"></i>`, "kind of finding"], sig: ["🛡️", "IDS signature"] };
   const artChips = (n) => { const a = (n.artifacts || []).slice(0, 12); return a.length ? `<div class="note-chips" title="Artifacts in this note. The event reviewer matches an event's artifacts against these to choose which notes to read.">${a.map((k) => { const i = k.indexOf(":"), kind = k.slice(0, i), [ic, nm] = AK[kind] || ["•", kind];
     return `<span class="art-chip" title="${esc(nm)}">${ic} <code>${esc(k.slice(i + 1))}</code></span>`; }).join("")}</div>` : ""; };
+  // a verdict's own expiry (expected / benign): when it stops counting, and whether it already has
+  const vExp = (n) => !n.verdict || !n.expires_at ? "" : n.expired
+    ? ` <span class="badge sev-unknown" title="This verdict no longer counts: the AI and auto-close ignore it. Give a new verdict to renew it.">expired ${esc(when(n.expires_at))}</span>`
+    : ` <span class="small muted" title="After this the verdict stops counting and the event is reviewed again">· until ${esc(when(n.expires_at))}</span>`;
+  const vTi = (n) => n.ti_seen?.feeds?.length ? `<div class="small muted" title="Threat intel the event showed when this verdict was given. A new feed or a higher score re-opens the event.">Given with threat intel: ${esc(n.ti_seen.feeds.join(", "))}${n.ti_seen.score != null ? ` (score ${esc(n.ti_seen.score)})` : ""}</div>` : "";
+  const EXPOPT = (days, sel) => days.map((d) => `<option value="${d}"${d === sel ? " selected" : ""}>${d ? `${d} days` : "until removed"}</option>`).join("");
+  const scopeChip = (k, cls, checked) => { const i = k.indexOf(":"), kind = k.slice(0, i), v = k.slice(i + 1), [ic, nm] = AK[kind] || ["•", kind];
+    const w = kind === "dns" && v.startsWith("*.");
+    return `<label class="art-chip kb-scope-it" title="${esc(w ? `DNS name ${v.slice(2)} and every name under it` : nm)}"><input type="checkbox" class="${cls}" value="${esc(k)}"${checked ? " checked" : ""}> ${ic} <code>${esc(v)}</code></label>`; };
+  // live explanation of the ticked scope: ticks combine with AND (an event must show every one)
+  const scopeMsg = (keys, ti) => {
+    const nm = (k) => k.slice(k.indexOf(":") + 1), dns = keys.filter((k) => k.startsWith("dns:"));
+    const wild = dns.filter((k) => k.startsWith("dns:*.")).map((k) => k.slice(6));
+    const doms = dns.filter((k) => !(!k.startsWith("dns:*.") && wild.some((w) => k.slice(4) === w || k.slice(4).endsWith("." + w))));
+    const out = [];
+    if (!keys.length) out.push(["", "Nothing ticked: the verdict covers this event and its repeats only."]);
+    else if (keys.length === 1) out.push(["", keys[0].startsWith("dev:") ? `Covers every event on device ${nm(keys[0])}.` : `Covers any event that shows ${nm(keys[0])}, on any device.`]);
+    else out.push(["", `AND: covers only events that show ALL of ${keys.map(nm).join(" + ")}. Each extra tick narrows the verdict.`]);
+    if (doms.length > 1) out.push(["warn", "⚠️ More than one domain ticked: an event almost never shows them all, so this verdict would rarely match. To clear several domains, save one verdict per domain."]);
+    if (doms.length > 1) { /* the warning above says it all */ } else if (dns.length && dns.length === keys.length) out.push(["", "Only domains ticked: the domain is cleared everywhere, and the AI's notes calling it malicious are switched off."]);
+    else if (dns.length) out.push(["", "Other items are ticked too, so the domain is not cleared everywhere: the AI's notes about it stay."]);
+    if (ti && keys.length && !dns.length) out.push(["warn", "⚠️ This event has a threat-intel hit: without the listed domain ticked, the verdict will be held back."]);
+    return out;
+  };
+  const showScopeMsg = (box, keys, ti) => { if (!box) return;
+    box.replaceChildren(...scopeMsg(keys, ti).map(([cls, t]) => { const d = document.createElement("div"); d.textContent = t; if (cls) d.style.color = "var(--warn, #e0a030)"; return d; })); };
   // expiry: an unused note is deleted after the days set in AI pipeline configuration > Note expiry; each use restarts the clock
   const expTxt = (n) => {
     const made = n.ts ? `Created ${when(n.ts)}` : "";
@@ -46,6 +72,12 @@
     return `<span class="badge kb-exp ${cls}" title="${esc(tip)}">⌛ ${txt}</span>`;
   };
   window.kbExpiry = expTxt;
+  // an IP / domain / certificate row: it is deleted when its LAST note expires; that note's countdown, with the count in the tip
+  const grpExp = (r) => { const ns = r.notes || []; if (!ns.length) return "";
+    if (!r.expires) return expTxt(ns[0]);
+    const n = ns.reduce((a, b) => ((b.expires || 0) > (a.expires || 0) ? b : a), ns[0]);
+    return expTxt(n).replace('title="', `title="${ns.length > 1 ? esc(`Entry kept while any of its ${ns.length} notes is in use; this is the last to expire. `) : ""}`); };
+  const expCol = { k: "expires", t: "Expires", fmt: (v, r) => grpExp(r), sort: (r) => r.expires || Infinity };
   const by = (n) => (n.author === "ai" ? aiFlare({ model: n.model, via: n.via || "AI host notes", at: n.updated ? new Date(n.updated * 1000).toISOString() : "" })
     : `<span class="kb-user" title="Written by a person">👤 ${esc(String(n.author || "").replace(/^user:/, ""))}</span>`);
 
@@ -81,7 +113,7 @@
     return c;
   };
 
-  /* ---------- Notes page ---------- */
+  /* ---------- note helpers (host pages, DNS / TLS / IP notes) ---------- */
   const subjLink = (s, label) => {
     const [k, ...r] = String(s).split(":"), v = r.join(":");
     if (k === "pod") { const p = v.split("/"), [cl, ns] = p, wl = p[p.length - 1], kind = p.length === 4 ? p[2] : "";  // pod:<cluster>/<ns>/<kind>/<name> (old: pod:<cluster>/<ns>/<workload>)
@@ -92,28 +124,9 @@
     const name = esc(label && label !== v ? label : (ip && S.idx?.byIp?.[ip]?.name) || v);
     return ip && S.snap?.raw?.devices?.[ip] ? `<a href="#/device/${encodeURIComponent(ip)}">${name}</a> <span class="muted small mono">${esc(ip)}</span>` : `${name} <span class="muted small mono">${esc(v)}</span>`;
   };
-  V.notes = async (el) => {
-    el.innerHTML = `<h1>Notes</h1><div class="sub">What the AI has learned about each host and device, and the notes people left on events (📝 next to an event's Related count). Event research, the AI Research job, the event reviewer and Ask AI read these before deciding.</div>`;
-    const d = await api("/api/kb/all");
-    const hn = d.host_notes || [], en = d.event_notes || [], pend = en.filter((n) => n.status === "pending");
-    el.insertAdjacentHTML("beforeend", kpis([["Host notes", hn.length], ["Devices with notes", new Set(hn.map((n) => n.subject)).size], ["By AI", hn.filter((n) => n.author === "ai").length], ["Event notes", en.length], ["Awaiting approval", pend.length]]));
-    if (pend.length) {
-      const pc = card(`Event notes awaiting approval (${pend.length})`, `<div class="small muted">Written by User-role accounts on events of their own devices. The AI does not see these notes until you approve them; rejected notes are never given to the AI.</div>`
-        + table(null, [{ k: "label", t: "Event", fmt: (v, n) => esc(v || n.eid) }, { k: "text", t: "Note", fmt: (v) => `<div class="kb-text-v">${esc(v)}</div>` },
-          { k: "author", t: "By", fmt: (v) => `👤 ${esc(v)}` }, { k: "ts", t: "When", fmt: (v) => esc(when(v)) }, { k: "id", t: "", fmt: (v, n) => reviewBtns(n) }], pend, { sort: "ts", search: false }));
-      pc.addEventListener("click", (e) => { const b = e.target.closest(".kb-rev"); if (!b) return;
-        apiPost("/api/kb/event", { action: b.dataset.act, id: +b.dataset.id }).then(() => V.notes(el), (er) => alert(er.message)); });
-      el.appendChild(pc);
-    }
-    el.appendChild(card(`Host notes (${hn.length})`, hn.length ? table(null, [{ k: "subject", t: "Device / host", fmt: (v, n) => subjLink(v, n.label) }, { k: "category", t: "Category", fmt: (v) => `<span class="badge">${esc(v)}</span>` },
-      { k: "text", t: "Note", fmt: (v, n) => `<div class="kb-text-v">${esc(v)}</div>${artChips(n)}` }, { k: "author", t: "By", fmt: (v, n) => by(n) }, { k: "ts", t: "Created", fmt: (v) => esc(when(v)) }, { k: "updated", t: "Updated", fmt: (v) => esc(when(v)) },
-      { k: "expires", t: "Expires", fmt: (v, n) => expTxt(n) }],
-      hn, { sort: "updated" }) : `<div class="empty">No host notes yet. The AI writes them when it researches an event (Send to research) or reviews correlations; you can add notes on any host or endpoint page.</div>`));
-    el.appendChild(card(`Event notes (${en.length})`, en.length ? table(null, [{ k: "label", t: "Event", fmt: (v, n) => esc(v || n.eid) }, { k: "text", t: "Note", fmt: (v, n) => `<div class="kb-text-v">${esc(v)}</div>${artChips(n)}` },
-      { k: "verdict", t: "Verdict", fmt: (v, n) => vBadge(n) },
-      { k: "author", t: "By", fmt: (v, n) => `👤 ${esc(v)} ${stBadge(n)}` }, { k: "ts", t: "When", fmt: (v) => esc(when(v)) }],
-      en, { sort: "ts" }) : `<div class="empty">No event notes yet. Click 📝 next to any event's Related count to add one.</div>`));
-  };
+  // Devices > Notes was removed: host notes show on each host / endpoint page, event notes on Security > Event notes,
+  // notes on external IPs, domains and TLS certificates on Network > DNS, TLS and IPs.
+  V.notes = () => location.replace("#/devices");  // old bookmarks
 
   /* ---------- Security > Event notes: every person's note tied to an IDS signature, editable in place ---------- */
   // grouped by the detection that raised the event (kb.note_sigs): IDS signature, detection kind (f|<kind>, e.g.
@@ -139,10 +152,10 @@
     const sevOf = (x) => (x.severity <= 1 ? "high" : x.severity === 2 ? "medium" : "low");
     const noteHtml = (n, sig) => `<div class="kb-note kb-st-${esc(n.status || "approved")}" data-id="${esc(n.id)}" data-sig="${esc(sig)}">
       <div class="kb-meta">👤 <b>${esc(String(n.author || "").replace(/^user:/, ""))}</b> ${vBadge(n)}${stBadge(n)}
-        <span class="muted small">${esc(when(n.ts))}${n.edited_at ? ` · edited ${esc(when(n.edited_at))}${n.edited_by ? " by " + esc(n.edited_by) : ""}` : ""}</span>
+        <span class="muted small">${esc(when(n.ts))}${n.edited_at ? ` · edited ${esc(when(n.edited_at))}${n.edited_by ? " by " + esc(n.edited_by) : ""}` : ""}</span>${vExp(n)}
         <span class="muted small" title="${esc(n.eid)}">on ${esc((n.label || n.eid).slice(0, 90))}</span>
         <span style="margin-left:auto;display:inline-flex;gap:6px;align-items:center">${reviewBtns(n)}${canEdit(n) ? `<button type="button" class="sn-edit" data-id="${esc(n.id)}" data-sig="${esc(sig)}" title="Edit this note">✎ Edit</button><button type="button" class="sn-del kb-del" style="margin-left:0" data-id="${esc(n.id)}" aria-label="Delete note" title="Delete">✕</button>` : ""}</span></div>
-      <div class="kb-text-v">${esc(n.body || (n.verdict ? "" : n.text)) || `<span class="muted">(no reason given)</span>`}</div>
+      <div class="kb-text-v">${esc(n.body || (n.verdict ? "" : n.text)) || `<span class="muted">(no reason given)</span>`}</div>${vTi(n)}
       ${n.scope?.length ? `<div class="small muted" title="Any event that shows all of these artifacts gets this verdict">Applies to any event with all of:</div>` : ""}${artChips(n)}</div>`;
     const draw = () => {
       const q = qi.value.trim().toLowerCase(), t = ty.value;
@@ -162,16 +175,23 @@
         c.id = "sn-" + type; c.dataset.type = type; list.appendChild(c); });
     };
     const find = (id) => all.find((n) => n.id === id);
-    const editor = (n, sig, type) => { const sel = n.verdict || "", opts = [...new Set([...(n.scope || []), ...(type === "ids" ? ["sig:" + sig] : type === "finding" ? ["find:" + sig] : [])])];
+    const wildOf = (k) => { if (!k.startsWith("dns:") || k.startsWith("dns:*.")) return [];
+      const p = k.slice(4).split("."), out = []; for (let i = 0; i < p.length - 1; i++) { const b = p.slice(i).join("."); if (!(p.length - i === 2 && p[p.length - 1].length === 2 && /^(co|com|net|org|gov|edu|ac|ne|or|go)$/.test(p[i]))) out.push("dns:*." + b); } return out; };
+    const editor = (n, sig, type) => { const sel = n.verdict || "", base = [...(n.scope || []), ...(type === "ids" ? ["sig:" + sig] : type === "finding" ? ["find:" + sig] : [])];
+      const opts = [...new Set([...base, ...base.flatMap(wildOf)])];
       return `<form class="sn-form" style="margin-top:6px"><textarea class="kb-text sn-text" rows="3" maxlength="2000" aria-label="Note text" style="width:100%">${esc(n.body || (n.verdict ? "" : n.text))}</textarea>
         <div class="kb-vrow" style="margin:4px 0"><label class="small">Verdict <select class="sn-v">${SVOPT.map(([v, t]) => `<option value="${v}"${v === sel ? " selected" : ""}>${t}</option>`).join("")}</select></label></div>
-        <div class="sn-scope"${sel === "expected" || sel === "benign" ? "" : " hidden"}><div class="small"><b>Applies to</b> <span class="muted">— any event that shows <i>all</i> ticked artifacts gets this verdict. Tick none for the note's own event only.</span></div>
+        <div class="sn-scope"${sel === "expected" || sel === "benign" ? "" : " hidden"}><div class="small"><b>Applies to</b> <span class="muted">— ticks combine with <b>AND</b>: an event must show <i>all</i> ticked artifacts to get this verdict. Tick none for the note's own event only.</span></div>
           ${opts.map((k) => { const i = k.indexOf(":"), kind = k.slice(0, i), [ic, nm] = AK[kind] || ["•", kind];
-            return `<label class="art-chip kb-scope-it" title="${esc(nm)}"><input type="checkbox" class="sn-cb" value="${esc(k)}"${(n.scope || []).includes(k) ? " checked" : ""}> ${ic} <code>${esc(k.slice(i + 1))}</code></label>`; }).join(" ")}</div>
+            return kind ? scopeChip(k, "sn-cb", (n.scope || []).includes(k)) : esc(nm); }).join(" ")}
+          <div class="sn-and small" role="status" aria-live="polite" style="margin-top:4px;white-space:normal"></div>
+          <div class="small" style="margin-top:4px"><label>Verdict counts for <select class="sn-exp"><option value="">keep${n.expires_at ? ` (until ${esc(when(n.expires_at))})` : " (until removed)"}</option>${EXPOPT([0, 7, 30, 90, 365], -1)}</select></label></div></div>
         <div style="margin-top:6px"><button type="submit">Save</button> <button type="button" class="sn-cancel">Cancel</button>
         ${U ? `<span class="small muted">Your edit goes back to a network defender or admin for approval.</span>` : (n.status === "pending" ? `<span class="small muted">Still awaiting approval after the edit.</span>` : "")}</div></form>`; };
     qi.addEventListener("input", draw); ty.addEventListener("change", draw);
-    list.addEventListener("change", (e) => { const v = e.target.closest(".sn-v"); if (v) v.closest(".sn-form").querySelector(".sn-scope").hidden = !["expected", "benign"].includes(v.value); });
+    const snMsg = (f) => showScopeMsg(f.querySelector(".sn-and"), [...f.querySelectorAll(".sn-cb:checked")].map((x) => x.value), false);
+    list.addEventListener("change", (e) => { const v = e.target.closest(".sn-v"); if (v) v.closest(".sn-form").querySelector(".sn-scope").hidden = !["expected", "benign"].includes(v.value);
+      const cb = e.target.closest(".sn-cb"); if (cb) snMsg(cb.closest(".sn-form")); });
     list.addEventListener("click", (e) => {
       const ed = e.target.closest(".sn-edit"), del = e.target.closest(".sn-del"), rev = e.target.closest(".kb-rev"), add = e.target.closest(".sn-add"), cx = e.target.closest(".sn-cancel");
       if (cx) return draw();
@@ -180,11 +200,13 @@
       if (ed) {
         const n = find(+ed.dataset.id), box = ed.closest(".kb-note"); if (!n || box.querySelector(".sn-form")) return;
         box.insertAdjacentHTML("beforeend", editor(n, ed.dataset.sig, ed.closest(".sn-group").dataset.type));
-        const f = box.querySelector(".sn-form"); f.querySelector(".sn-text").focus();
+        const f = box.querySelector(".sn-form"); snMsg(f); f.querySelector(".sn-text").focus();
         f.onsubmit = (ev) => { ev.preventDefault(); const v = f.querySelector(".sn-v").value;
           f.querySelectorAll("button").forEach((b) => { b.disabled = true; });
+          const ex = f.querySelector(".sn-exp")?.value ?? "";
           apiPost("/api/kb/event", { action: "edit", id: n.id, text: f.querySelector(".sn-text").value, verdict: v,
-            scope: ["expected", "benign"].includes(v) ? [...f.querySelectorAll(".sn-cb:checked")].map((x) => x.value) : [] })
+            scope: ["expected", "benign"].includes(v) ? [...f.querySelectorAll(".sn-cb:checked")].map((x) => x.value) : [],
+            ...(ex === "" ? {} : { expires_days: +ex }) })
             .then(() => V.signotes(el), (er) => { f.querySelectorAll("button").forEach((b) => { b.disabled = false; }); alert(er.message); }); };
         return;
       }
@@ -231,7 +253,7 @@
         if (subs.length) el.appendChild(card(`Subdomains with their own notes (${subs.length})`, table(null, [
           { k: "domain", t: "Subdomain", fmt: (v) => `<a href="#/netnotes/${encodeURIComponent("dom:" + v)}"><b class="mono">${esc(v)}</b></a>` }, { k: "n", t: "Notes", num: true },
           { k: "notes", t: "Latest note", fmt: (v) => `<div class="kb-text-v small">${esc(String(v[0]?.text || "").replace(/^\[[^\]]*\]\s*/, "").slice(0, 200))}</div>` },
-          { k: "updated", t: "Updated", fmt: (v) => esc(when(v)) }], subs, { sort: "updated" }))); }).catch(() => {});
+          expCol, { k: "updated", t: "Updated", fmt: (v) => esc(when(v)) }], subs, { sort: "updated" }))); }).catch(() => {});
       return;
     }
     if (ip && ip.includes("/")) {  // a CIDR range: its notes cover every address in it
@@ -266,7 +288,7 @@
       { k: "notes", t: "Latest note", fmt: (v) => `<div class="kb-text-v small">${esc(String(v[0]?.text || "").replace(/^\[\w+:[^\]]*\]\s*/, "").slice(0, 260))}</div>`, sort: (r) => r.n },
       { k: "notes", t: "By", fmt: (v) => v[0] ? by(v[0]) : "" , sort: (r) => r.notes[0]?.author || "" },
       { k: "notes", t: "Review", fmt: (v) => { const a = v.filter((n) => n.status === "approved").length, r = v.filter((n) => n.status === "rejected").length; return (a ? `<span class="badge sev-info">✓ ${a}</span> ` : "") + (r ? `<span class="badge sev-high">✕ ${r}</span>` : ""); }, sort: (r) => r.notes.filter((n) => n.status).length },
-      { k: "updated", t: "Updated", fmt: (v) => esc(when(v)) }], rows, { sort: "updated", filter: true, onclick: (r) => go("netnotes/" + encodeURIComponent(r.ip)) })
+      expCol, { k: "updated", t: "Updated", fmt: (v) => esc(when(v)) }], rows, { sort: "updated", filter: true, onclick: (r) => go("netnotes/" + encodeURIComponent(r.ip)) })
       : `<div class="empty">No external IP has a note yet. The event reviewer and event research add them as they investigate; you can add one above.</div>`));
     // ---- DNS notes: frequent DNS patterns by domain or subdomain (the event reviewer and event research write them, people can too)
     const dd = await api("/api/kb/dns").catch(() => ({ domains: [] })), drows = dd.domains || [];
@@ -282,7 +304,7 @@
       { k: "notes", t: "Latest note", fmt: (v) => `<div class="kb-text-v small">${esc(String(v[0]?.text || "").replace(/^\[[^\]]*\]\s*/, "").slice(0, 260))}</div>`, sort: (r) => r.n },
       { k: "notes", t: "By", fmt: (v) => v[0] ? by(v[0]) : "", sort: (r) => r.notes[0]?.author || "" },
       { k: "notes", t: "Review", fmt: (v) => { const a = v.filter((n) => n.status === "approved").length, r = v.filter((n) => n.status === "rejected").length; return (a ? `<span class="badge sev-info">✓ ${a}</span> ` : "") + (r ? `<span class="badge sev-high">✕ ${r}</span>` : ""); }, sort: (r) => r.notes.filter((n) => n.status).length },
-      { k: "updated", t: "Updated", fmt: (v) => esc(when(v)) }], drows, { sort: "updated", filter: true, onclick: (r) => go("netnotes/" + encodeURIComponent("dom:" + r.domain)) })
+      expCol, { k: "updated", t: "Updated", fmt: (v) => esc(when(v)) }], drows, { sort: "updated", filter: true, onclick: (r) => go("netnotes/" + encodeURIComponent("dom:" + r.domain)) })
       : `<div class="empty">No DNS notes yet. The event reviewer and event research add them when they see a recurring domain; you can add one above.</div>`));
     // ---- TLS certificates (artifacts by SHA-256 fingerprint); add one with 📝 in the Certificates table above or on a certificate's page
     const cd = await api("/api/kb/certs").catch(() => ({ certs: [] })), crows = cd.certs || [], CS = S.snap?.raw?.tls?.certs || [];
@@ -293,7 +315,7 @@
       { k: "n", t: "Notes", num: true },
       { k: "notes", t: "Latest note", fmt: (v) => `<div class="kb-text-v small">${esc(String(v[0]?.text || "").replace(/^\[[^\]]*\]\s*/, "").slice(0, 260))}</div>`, sort: (r) => r.n },
       { k: "notes", t: "By", fmt: (v) => v[0] ? by(v[0]) : "", sort: (r) => r.notes[0]?.author || "" },
-      { k: "updated", t: "Updated", fmt: (v) => esc(when(v)) }], crows, { sort: "updated", filter: true, onclick: (r) => go("netnotes/" + encodeURIComponent("cert:" + r.sha256)) })
+      expCol, { k: "updated", t: "Updated", fmt: (v) => esc(when(v)) }], crows, { sort: "updated", filter: true, onclick: (r) => go("netnotes/" + encodeURIComponent("cert:" + r.sha256)) })
       : `<div class="empty">No TLS certificate has a note yet. Click 📝 on a certificate in the Certificates table above (or on an event's cert artifact) to add one.</div>`));
   };
 
@@ -309,13 +331,15 @@
     const cur = ns.filter((n) => n.verdict && n.status !== "rejected").sort((a, b) => b.ts - a.ts)[0];
     pop.innerHTML = `<div class="rel-head"><b>Your notes</b> <span class="muted small">${esc(me ? me.label.slice(0, 90) : eid)}</span><button type="button" class="rel-x" aria-label="Close">✕</button></div>
       <div class="note-body">
-        ${ns.map((n) => `<div class="kb-note kb-st-${esc(n.status || "approved")}"><div class="kb-meta">👤 <b>${esc(n.author)}</b> ${vBadge(n)}${stBadge(n)} <span class="muted small">${esc(when(n.ts))}${n.same_event ? "" : " · written on an earlier run of this event"}</span>
-          ${reviewBtns(n)}<button type="button" class="kb-del" data-id="${esc(n.id)}" aria-label="Delete note" title="Delete">✕</button></div><div class="kb-text-v">${esc(n.verdict ? String(n.text).replace(/^ANALYST VERDICT: [^)]*\)\.?\s*/, "") : n.text)}</div>${n.scope?.length ? `<div class="small muted" title="The decision model weighs this verdict very heavily on any event that shows all of these artifacts">Applies to any event with all of:</div>` : ""}${artChips(n)}</div>`).join("") || `<div class="muted small">No notes on this event yet.</div>`}
+        ${ns.map((n) => `<div class="kb-note kb-st-${esc(n.status || "approved")}"><div class="kb-meta">👤 <b>${esc(n.author)}</b> ${vBadge(n)}${stBadge(n)} <span class="muted small">${esc(when(n.ts))}${n.same_event ? "" : " · written on an earlier run of this event"}</span>${vExp(n)}
+          ${reviewBtns(n)}<button type="button" class="kb-del" data-id="${esc(n.id)}" aria-label="Delete note" title="Delete">✕</button></div><div class="kb-text-v">${esc(n.verdict ? String(n.text).replace(/^ANALYST VERDICT: [^)]*\)\.?\s*/, "") : n.text)}</div>${vTi(n)}${n.scope?.length ? `<div class="small muted" title="The decision model weighs this verdict very heavily on any event that shows all of these artifacts">Applies to any event with all of:</div>` : ""}${artChips(n)}</div>`).join("") || `<div class="muted small">No notes on this event yet.</div>`}
         <textarea class="kb-text" rows="3" maxlength="2000" placeholder="e.g. Expected: this is my nightly backup. / Escalate if seen again from this host."></textarea>
         <div class="kb-vrow">${VBTN.map(([v, ic, tip]) => `<button type="button" class="kb-verdict kb-v-${v}${cur?.verdict === v ? " on" : ""}" data-v="${v}" title="${esc(tip)}">${ic} ${v[0].toUpperCase() + v.slice(1)}</button>`).join(" ")}
           <button type="button" class="kb-save">Save note</button></div>
-        <div class="kb-scope" hidden><div class="small"><b>Applies to</b> <span class="muted">— tick the artifacts this verdict covers. Any event that shows <i>all</i> ticked artifacts gets your verdict, weighted very heavily. Tick the device IP too to keep it to this device; tick none for this event only.</span></div>
-          <div class="kb-scope-list small muted">Loading artifacts…</div></div>
+        <div class="kb-scope" hidden><div class="small"><b>Applies to</b> <span class="muted">— ticks combine with <b>AND</b>: an event must show <i>all</i> ticked artifacts to get your verdict. Tick the device too to keep it to this device; tick none for this event only.</span></div>
+          <div class="kb-scope-list small muted">Loading artifacts…</div>
+          <div class="kb-and small" role="status" aria-live="polite" style="margin-top:4px;white-space:normal"></div>
+          <div class="small" style="margin-top:4px"><label>Verdict counts for <select class="kb-exp"><option value="0">until removed</option></select></label> <span class="kb-ti-note muted"></span></div></div>
         ${cur ? `<div class="small">Current verdict: ${vBadge(cur)} <span class="muted">by ${esc(String(cur.author).replace(/^user:/, ""))}, ${esc(when(cur.ts))}${cur.status === "pending" ? " (awaiting approval)" : ""}</span></div>` : ""}
         <div class="small muted">${U ? "Tell the network defenders what this event is (e.g. 'that was me installing an app'). Your note goes to them for review; the AI only reads it after a defender or admin approves it."
           : "The AI reads approved notes on this event (and on later repeats of it) in every review run, in event research and when deciding which events are related, and treats them as authoritative guidance. Notes written by User accounts need your approval first."}</div>
@@ -333,9 +357,11 @@
     apiPost("/api/research/request", { action: "status", eid }).then(rsShow, () => { rs.textContent = ""; });
     const save = (verdict) => {
       const t = pop.querySelector(".kb-text").value.trim(); if (!t && !verdict) return;
-      const scope = verdict === "expected" || verdict === "benign" ? [...pop.querySelectorAll(".kb-scope-cb:checked")].map((x) => x.value) : [];
+      const scoped = verdict === "expected" || verdict === "benign";
+      const scope = scoped ? [...pop.querySelectorAll(".kb-scope-cb:checked")].map((x) => x.value) : [];
+      const expires_days = scoped ? +(pop.querySelector(".kb-exp")?.value || 0) : 0;
       pop.querySelectorAll(".kb-verdict, .kb-save").forEach((b) => { b.disabled = true; });
-      apiPost("/api/kb/event", { action: "add", eid, label: me?.label || "", text: t, verdict, scope }).then((r) => { (S.corr.unotes ||= {})[eid] = r.notes || []; refreshBtns(eid); render(btn); }, (er) => { alert(er.message); render(btn); });
+      apiPost("/api/kb/event", { action: "add", eid, label: me?.label || "", text: t, verdict, scope, expires_days }).then((r) => { (S.corr.unotes ||= {})[eid] = r.notes || []; refreshBtns(eid); render(btn); }, (er) => { alert(er.message); render(btn); });
     };
     // Expected / Benign only pick the verdict: the person adds why and which artifacts it covers, then presses Save.
     // Suspicious is saved at once (it reopens the event).
@@ -347,9 +373,16 @@
         const L = pop?.querySelector(".kb-scope-list"); if (!L) return;
         const a = r.arts || [];
         L.classList.remove("muted");
-        L.innerHTML = a.length ? a.map((k) => { const i = k.indexOf(":"), kind = k.slice(0, i), [ic, nm] = AK[kind] || ["•", kind];
-          return `<label class="art-chip kb-scope-it" title="${esc(nm)}"><input type="checkbox" class="kb-scope-cb" value="${esc(k)}"> ${ic} <code>${esc(k.slice(i + 1))}</code></label>`; }).join("")
-          : `<span class="muted">No artifacts found on this event: the verdict applies to this event only.</span>`;
+        const wl = r.wild || [];
+        L.innerHTML = (a.length ? a.map((k) => scopeChip(k, "kb-scope-cb", false)).join("")
+          : `<span class="muted">No artifacts found on this event: the verdict applies to this event only.</span>`)
+          + (wl.length ? `<div class="kb-wild" style="white-space:normal;overflow-wrap:anywhere;max-width:100%"><b>Or a whole domain</b> <span class="muted">— *.name covers the name and every name under it (random-prefix variants).</span><div>${wl.map((k) => scopeChip(k, "kb-scope-cb", false)).join("")}</div></div>` : "");
+        const X = pop.querySelector(".kb-exp"), days = r.expiry_days || [0, 7, 30, 90, 365], def = r.ti ? 30 : 0;
+        if (X) X.replaceChildren(...days.map((d) => { const o = document.createElement("option"); o.value = String(d); o.textContent = d ? `${d} days` : "until removed"; o.selected = d === def; return o; }));  // over threat intel: 30 days, then looked at again
+        const am = pop.querySelector(".kb-and"), upd = () => showScopeMsg(am, [...pop.querySelectorAll(".kb-scope-cb:checked")].map((x) => x.value), !!r.ti);
+        L.addEventListener("change", upd); upd();
+        const tn = pop.querySelector(".kb-ti-note");
+        if (tn && r.ti) tn.textContent = `Threat intel on this event (${(r.ti.feeds || []).join(", ")}). To override it, tick the listed domain (or its whole domain). A new feed or a higher score re-opens it.`;
       }, () => { const L = pop?.querySelector(".kb-scope-list"); if (L) L.textContent = "Artifacts unavailable: the verdict applies to this event only."; });
     };
     const setPick = (v) => {

@@ -1,5 +1,5 @@
 #!/bin/bash
-# netmon security scan (read-only): Ruff/Bandit, pip-audit, Semgrep, ESLint no-unsanitized, Trivy, Hadolint, Gitleaks, ZAP baseline.
+# Syn security scan (read-only): Ruff/Bandit, pip-audit, Semgrep, ESLint no-unsanitized, Trivy, Hadolint, Gitleaks, ZAP baseline.
 # Usage: netmon/sec_scan.sh [outdir]   - results as JSON in outdir (default ~/.cache/netmon/sec), summary on stdout.
 # Do NOT add brute-force/login tests here: every request arrives via the Cloudflare tunnel as 127.0.0.1, so 8 failed
 # logins lock the dashboard for everyone for 5 minutes.
@@ -40,7 +40,7 @@ docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$OUT":/out -v t
 docker run --rm -v "$NM"/dashboard:/src:ro -v "$OUT":/out -v trivycache:/root/.cache aquasec/trivy:latest config -q --format json -o /out/trivy-config.json /src
 docker run --rm -i hadolint/hadolint:latest-debian hadolint -f json - < "$NM"/dashboard/Dockerfile > hadolint.json ; true
 
-echo "== gitleaks (netmon + any extra folders in NETMON_SCAN_EXTRA, space-separated)"
+echo "== gitleaks (Syn + any extra folders in NETMON_SCAN_EXTRA, space-separated)"
 for p in "$NM" ${NETMON_SCAN_EXTRA:-}; do [ -e "$p" ] || continue; d=$(basename "$p")
   docker run --rm -v "$p":/scan/$d:ro -v "$OUT":/out zricethezav/gitleaks:latest dir /scan/$d --no-banner -f json \
     -r /out/gl_$(echo $d | tr / _).json --redact >/dev/null 2>&1; done

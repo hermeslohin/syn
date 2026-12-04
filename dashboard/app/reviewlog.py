@@ -1,6 +1,6 @@
 """Review log: one entry per correlation review pass (corr_llm worker) that did work or failed, and one per finished
 review-job run (review.py on the host, read from <state>/review_job.json). Entries go to Elasticsearch through the
-audit writer (event.dataset netmon.review, daily index logs-netmon.YYYY.MM.DD) and to an in-memory ring, which the
+audit writer (event.dataset syn.review, daily index logs-syn.YYYY.MM.DD) and to an in-memory ring, which the
 AI pipeline monitoring > Review log card falls back to when Elasticsearch is unreachable.
 """
 import collections
@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 
 RING = collections.deque(maxlen=300)
 _lock = threading.Lock()
-ACTOR = "netmon (review log)"  # counts as the event reviewer (audit.ACTORS): not sent while "Send event reviewer events" is off
+ACTOR = "Syn (review log)"  # counts as the event reviewer (audit.ACTORS): not sent while "Send event reviewer events" is off
 
 
 def _iso(t):
@@ -19,9 +19,9 @@ def _iso(t):
 
 
 def _emit(action, outcome, t0, t1, review, message):
-    doc = {"@timestamp": _iso(t1), "event": {"dataset": "netmon.review", "category": ["process"], "type": ["info"], "action": action,
+    doc = {"@timestamp": _iso(t1), "event": {"dataset": "syn.review", "category": ["process"], "type": ["info"], "action": action,
                                                "outcome": outcome, "start": _iso(t0), "end": _iso(t1), "duration": int(max(0.0, t1 - t0) * 1e9)},
-           "user": {"name": ACTOR}, "message": message, "netmon": {"review": {k: v for k, v in review.items() if v not in (None, "")}}}
+           "user": {"name": ACTOR}, "message": message, "syn": {"review": {k: v for k, v in review.items() if v not in (None, "")}}}
     with _lock:
         RING.appendleft(doc)
     try:
@@ -118,7 +118,7 @@ def view(hours=24):
             rows, src, total = ring("memory (Elasticsearch unavailable)")
     out = []
     for d in rows:
-        R, ev = (d.get("netmon") or {}).get("review") or {}, d.get("event") or {}
+        R, ev = (d.get("syn") or {}).get("review") or {}, d.get("event") or {}
         out.append({"ts": d.get("@timestamp"), "kind": R.get("kind"), "status": R.get("status"), "outcome": ev.get("outcome"),
                     "seconds": round((ev.get("duration") or 0) / 1e9, 1), "events": R.get("events_processed"), "queued": R.get("events_queued"), "links": R.get("links_decided"), "labelled": R.get("events_labelled"),
                     "reviewed": R.get("events_reviewed"), "rfail": R.get("reviewer_failures"), "dfail": R.get("decision_failures"),

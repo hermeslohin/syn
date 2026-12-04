@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""UniFi gateway security data for the netmon report, via the unifi.ui.com cloud connector.
+"""UniFi gateway security data for the Syn report, via the unifi.ui.com cloud connector.
 
 The local console (site.json unifi_console_ip) drops TCP from this host, so everything goes through
 https://api.ui.com/v1/connector/consoles/<id>/proxy/network with the X-API-KEY in
@@ -124,7 +124,7 @@ def _csave(name, d):
 
 
 # Controller settings carry device credentials (SSH password/hash, mgmt key, API/SSO tokens, mesh PSKs, WireGuard
-# private key...). netmon never needs them, so their values are blanked before they reach the cache or any caller.
+# private key...). Syn never needs them, so their values are blanked before they reach the cache or any caller.
 _SECRET_FIELDS = {"x_ssh_password", "x_ssh_sha512passwd", "x_mgmt_key", "x_api_token", "x_sso_token", "x_private_key",
                   "x_mesh_psk", "x_element_psk", "x_pregenerated_dh_key", "utm_token", "psk", "x_passphrase",
                   "x_password", "x_secret", "radius_secret", "x_radius_secret", "auth_key", "x_authkey"}

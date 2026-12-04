@@ -1,7 +1,7 @@
 {
  "index_patterns": [
-  "logs-netmon",
-  "logs-netmon.*"
+  "logs-syn",
+  "logs-syn.*"
  ],
  "template": {
   "settings": {
@@ -65,7 +65,7 @@
     "@timestamp": {
      "type": "date"
     },
-    "netmon": {
+    "syn": {
      "properties": {
       "params": {
        "ignore_above": 1024,

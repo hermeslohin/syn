@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""netmon operational store (SQLite, WAL). Single source of truth for netmon's own state.
+"""Syn operational store (SQLite, WAL). Single source of truth for Syn's own state.
 
 Replaces the JSON files:
   baseline/devices_seen.json   -> table devices        (registry_load / registry_save)
@@ -12,7 +12,7 @@ Raw events stay in Security Onion Elasticsearch. Snapshots (data/), time ranges 
 research_job, llm_*, integrations) are JSON documents in table docs (jload/jdump/jexists/jglob).
 
 DB location: $NETMON_DB, else $STATE_DIR/netmon.db (dashboard container: /state), else
-<netmon>/dashboard/state/netmon.db. It lives on the dashboard's writable state volume so the container can
+<Syn>/dashboard/state/netmon.db. It lives on the dashboard's writable state volume so the container can
 keep /netmon mounted read-only (SQLite WAL needs a writable directory even for readers).
 
 CLI: store.py migrate | stats | backup | export <dir> | check
@@ -306,7 +306,7 @@ def retired_check(root=HERE, disk=True):
 
 
 def cfg_doc(path):
-    """'policy' for <netmon>/policy.json (also host_policy, known_benign, site); None for anything else (incl. *.example.json)."""
+    """'policy' for <Syn>/policy.json (also host_policy, known_benign, site); None for anything else (incl. *.example.json)."""
     d, f = os.path.split(os.path.abspath(str(path)))
     if d == HERE and f.endswith(".json") and f[:-5] in CFG_DOCS:
         return f[:-5]
@@ -398,7 +398,7 @@ def docs_migrate(dirs, delete=False):
 # ------------------------------------------------------------------ cfg (policy / host_policy / known_benign / site)
 # Editable settings, one row per value: (doc, seq, path, vtype, value). path is "section/key/#3" (dict keys escaped, "#n" = list
 # item n); vtype is str|int|float|bool|null, or list|dict for an empty container. seq keeps document order. The dashboard's
-# Policy page edits these as tables; cfg_load() hands the rest of netmon the same dict the JSON files used to give.
+# Policy page edits these as tables; cfg_load() hands the rest of Syn the same dict the JSON files used to give.
 import copy
 CFG_DOCS = ("policy", "host_policy", "known_benign", "site")
 _cfg_cache = {}
@@ -829,7 +829,7 @@ def ids_suppress_list(c=None):
 
 
 def ids_suppress_add(sig, host, by, c=None):
-    """Hide an IDS signature (exact name, or glob with * ?) everywhere in netmon; host blank = all hosts, else only alerts with that IP."""
+    """Hide an IDS signature (exact name, or glob with * ?) everywhere in Syn; host blank = all hosts, else only alerts with that IP."""
     c = c or _dc()
     sig, host = str(sig or "").strip()[:300], str(host or "").strip()[:100]
     if not sig or sig.replace("*", "").replace("?", "") == "":

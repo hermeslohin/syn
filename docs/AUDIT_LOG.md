@@ -1,9 +1,9 @@
 # Audit log
 
 Syn records **who did what in the dashboard** and **every conversation between Syn and an AI model**. Entries go to
-Security Onion's Elasticsearch, in **daily indices `logs-netmon.YYYY.MM.DD`** (the UTC day of each entry's
+Security Onion's Elasticsearch, in **daily indices `logs-syn.YYYY.MM.DD`** (the UTC day of each entry's
 `@timestamp`; entries spooled while Elasticsearch was down still land in the day they happened). A retention rule can
-therefore delete whole days by index name or age (pattern `logs-netmon.*`). The single index `logs-netmon` used before
+therefore delete whole days by index name or age (pattern `logs-syn.*`). The single index `logs-syn` used before
 the daily split is still read, so older entries stay visible until you delete it. Admins read them on **More → Audit log**; they are also
 searchable in Kibana and Security Onion Hunt (the fields use Elastic Common Schema names).
 
@@ -22,11 +22,11 @@ searchable in Kibana and Security Onion Hunt (the fields use Elastic Common Sche
 
 Three kinds of entries, told apart by `event.dataset`:
 
-### Review log: `netmon.review`
+### Review log: `syn.review`
 
 | Action (`event.action`) | When |
 |---|---|
-| `review.correlation_pass` | One correlation-review pass of the background worker that decided links, labelled or reviewed events, or ended with a problem (idle passes are not logged). `netmon.review`: `status` (ok / partial / waiting / error / crashed), `links_decided`, `events_labelled`, `events_reviewed`, `reviewer_failures`, `decision_failures`, `decision_model`, `reviewer_model`, `error`; `event.start` / `event.end` / `event.duration`. |
+| `review.correlation_pass` | One correlation-review pass of the background worker that decided links, labelled or reviewed events, or ended with a problem (idle passes are not logged). `syn.review`: `status` (ok / partial / waiting / error / crashed), `links_decided`, `events_labelled`, `events_reviewed`, `reviewer_failures`, `decision_failures`, `decision_model`, `reviewer_model`, `error`; `event.start` / `event.end` / `event.duration`. |
 | `review.job_run` | Each finished review-job run (review.py): `status` (completed / failed), `trigger`, `daily_run`, `reviewer_model`, `error`. |
 
 Shown on **AI pipeline monitoring → Review log** (counts, last problem per kind, **Correlation review busy** = summed
@@ -34,7 +34,7 @@ Shown on **AI pipeline monitoring → Review log** (counts, last problem per kin
 the entries of the last 1 h – 30 days; falls back to
 the dashboard's in-memory copy when Elasticsearch is unreachable).
 
-### User actions: `netmon.audit`
+### User actions: `syn.audit`
 
 | Action (`event.action`) | When |
 |---|---|
@@ -44,11 +44,11 @@ the dashboard's in-memory copy when Elasticsearch is unreachable).
 | `acks.check` / `acks.uncheck` | Checking an event off / restoring it. |
 | `kb.event`, `kb.host` (`.add`, `.delete`, `.approve`, `.reject`) | 📝 event notes and host notes, and approving User notes. |
 | `aireview.*` | Confirming/rejecting AI correlation verdicts, **Clear review queue** / **Clear event queue** (`aireview.clear-review`, `aireview.clear-queue`). |
-| `aireview.esquery` | Each Elasticsearch look-up the event reviewer ran (user `netmon (event reviewer)`, category `database`): the structured query, hit count and error. Written by the app, not by a person. |
-| `aireview.websearch` | Each web search or page read by the event reviewer (user `netmon (event reviewer)`, category `network`), shown in the Audit log as *Event reviewer: web search*: the search text or URL, why, the event under review (target), result count, the result links (title + URL, up to 6), seconds, cached, error, model and purpose. These replaced the old *Event reviewer web searches* box on AI pipeline monitoring; the Audit log's **Web searches** KPI and *event reviewer web searches* link filter to them. Gated by *Send event reviewer events*. |
+| `aireview.esquery` | Each Elasticsearch look-up the event reviewer ran (user `Syn (event reviewer)`, category `database`): the structured query, hit count and error. Written by the app, not by a person. |
+| `aireview.websearch` | Each web search or page read by the event reviewer (user `Syn (event reviewer)`, category `network`), shown in the Audit log as *Event reviewer: web search*: the search text or URL, why, the event under review (target), result count, the result links (title + URL, up to 6), seconds, cached, error, model and purpose. These replaced the old *Event reviewer web searches* box on AI pipeline monitoring; the Audit log's **Web searches** KPI and *event reviewer web searches* link filter to them. Gated by *Send event reviewer events*. |
 | `llm.review-limits` | Changes on AI pipeline configuration → Review limits: link-type modes, time window, max links per event, verdict retention, event classification on/off, and suppress rules (IDS signature, segmentation, finding / alert). Removing a legacy alert mute rule is `alerts.mutes`. The entry's parameters show the new values. |
 | `research.request` | **Send to research** on an event. |
-| `chat.new`, `chat.send`, `chat.history`, `chat.delete` | Ask AI: new chat, message, opening an old chat, deleting one (the AI conversation itself is a separate `netmon.llm` entry). |
+| `chat.new`, `chat.send`, `chat.history`, `chat.delete` | Ask AI: new chat, message, opening an old chat, deleting one (the AI conversation itself is a separate `syn.llm` entry). |
 | `users.*` | Adding and deleting users, password resets, role changes, device assignment. Console changes (`docker exec ... server.py add-user / set-role / set-password`) are logged as user `console`. |
 | `config.*`, `llm.config`, `llm.research`, `llm.providers.*`, `llm.esqueries`, `llm.websearch`, `llm.notes` | Integrations (Elasticsearch, UniFi, web search, audit key), Auto-close settings, review-job schedule, settings documents (including the event window), model choice (event reviewer, event research, chat), the review job's categories, "Run now" and Pause (`llm.review`), **Event research limits** and its Elasticsearch / web switches (`llm.research`), adding / editing / testing / deleting AI providers, the event reviewer's Elasticsearch look-up setting and max per event (`llm.esqueries`), the event reviewer's web search setting (`llm.websearch`), notes per event (`llm.notes`). |
 | `push.*`, `alerts.read`, `account.password` | Notification subscriptions and preferences, marking alerts read, changing your own password. |
@@ -64,16 +64,16 @@ Each user-action entry has: time, user, role, source IP (the real client IP when
 Cloudflare tunnel), browser, HTTP method, path and status code, `success`/`failure`, the target (user name, event id,
 note id, ...) and the request parameters with secrets redacted.
 
-### AI conversations: `netmon.llm`
+### AI conversations: `syn.llm`
 
 | Action | Who talks to the model | What is stored |
 |---|---|---|
 | `llm.chat` | Ask AI chat, for the signed-in user | The exact text sent to the model (including the context block of the page the 💬 was opened from), the full answer, the chat session id, the tools the model used, provider and model, tokens when reported, duration, status (`completed`, `failed`, `cancelled`, `disconnected`). |
-| `llm.correlation-review` | The event reviewer, user `netmon (event reviewer)` | System prompt, prompt (the anchor event, its known artifacts, the candidate links, and the host / user / artifact notes given as context), the model's JSON answer with artifacts, model, tokens, seconds. With Elasticsearch look-ups on, one entry per round (the search results are in the next prompt). |
+| `llm.correlation-review` | The event reviewer, user `Syn (event reviewer)` | System prompt, prompt (the anchor event, its known artifacts, the candidate links, and the host / user / artifact notes given as context), the model's JSON answer with artifacts, model, tokens, seconds. With Elasticsearch look-ups on, one entry per round (the search results are in the next prompt). |
 | `llm.event-classify` | The event reviewer when **Classify events** is on, same user | The event, its confirmed related events and notes, and the label (suspicious / benign / expected) with confidence and reason. |
-| `llm.review-input` | The review job (`review.py` on the host), user `netmon (review job)` | The work list of the newest snapshot (`enrich.sh events`). |
+| `llm.review-input` | The review job (`review.py` on the host), user `Syn (review job)` | The work list of the newest snapshot (`enrich.sh events`). |
 | `llm.review-copy` | The review job's event reviewer | Earlier notes it decided to reuse for similar events (`enrich.sh copy`): the decisions with their reasons. |
-| `llm.research-input` | Event research (`research.py`, started by Send to research), user `netmon (event research)` | The event handed to the research model (`enrich.sh events --only`). |
+| `llm.research-input` | Event research (`research.py`, started by Send to research), user `Syn (event research)` | The event handed to the research model (`enrich.sh events --only`). |
 | `llm.research-result` | Event research | Everything the model sent back: research notes, verdicts, correlation links (`enrich.sh put`). |
 | `llm.research-hostnotes` | Event research | AI-written host notes it added, changed or deleted (`enrich.sh kbput`). |
 
@@ -88,7 +88,7 @@ each), and tokens and estimated cost are on the AI pipeline pages.
 
 ### Switching the AI sources off
 
-On the Audit log page, **Audit log storage** has two checkboxes: *Send event reviewer events* (user `netmon (event reviewer)`: `llm.correlation-review`, `llm.event-classify` and `aireview.esquery`) and *Send researcher events* (user `netmon (event research)`: `llm.research-input`, `-result`, `-hostnotes`). The review job's entries (user `netmon (review job)`) and the review log (user `netmon (review log)`, `netmon.review`) follow *Send event reviewer events*; while it is off, the Review log card shows only the entries the dashboard kept in memory since its last start. Each is independent and on by default; when off, those entries are dropped (not queued). Stored in the `integrations` settings section `audit` as `send_reviewer` / `send_researcher`; the status API counts them as `skipped`.
+On the Audit log page, **Audit log storage** has two checkboxes: *Send event reviewer events* (user `Syn (event reviewer)`: `llm.correlation-review`, `llm.event-classify` and `aireview.esquery`) and *Send researcher events* (user `Syn (event research)`: `llm.research-input`, `-result`, `-hostnotes`). The review job's entries (user `Syn (review job)`) and the review log (user `Syn (review log)`, `syn.review`) follow *Send event reviewer events*; while it is off, the Review log card shows only the entries the dashboard kept in memory since its last start. Each is independent and on by default; when off, those entries are dropped (not queued). Stored in the `integrations` settings section `audit` as `send_reviewer` / `send_researcher`; the status API counts them as `skipped`.
 
 These switches are separate from the Elasticsearch look-up switches on AI pipeline configuration → Models, which decide whether the event reviewer (`llm.esqueries`) or event research (`llm.research`, `es_search`) may *search* Security Onion at all. Event research's own searches are kept for the AI pipeline pages and as Kibana links on its notes, but are not individual audit entries; its prompts and results are.
 
@@ -127,7 +127,7 @@ refusal is itself logged).
  review.py ────► enrich.py / kb.py (docker exec) ► audit.llm() ─┤
                                                                 ▼
                                    writer thread, a bulk request every ~2 s
-                                   ├─ OK ──────────► Elasticsearch  logs-netmon
+                                   ├─ OK ──────────► Elasticsearch  logs-syn
                                    └─ ES down / no key ─► state/audit_spool.jsonl ─► sent when ES is back
 ```
 
@@ -163,24 +163,24 @@ One time, with an Elasticsearch account that can manage index templates and crea
    count can't grow. The body is in [`audit_index_template.json`](audit_index_template.json).
 
    ```
-   PUT _index_template/netmon-audit          # index_patterns ["logs-netmon", "logs-netmon.*"], priority 900
+   PUT _index_template/syn-audit          # index_patterns ["logs-syn", "logs-syn.*"], priority 900
    { ...contents of docs/audit_index_template.json... }
 
-   PUT logs-netmon
+   PUT logs-syn
    ```
 
 2. **API key for the dashboard**: allowed only to add and read entries, never to change or delete them:
 
    ```
    POST /_security/api_key
-   {"name": "netmon-audit",
-    "role_descriptors": {"netmon_audit": {"indices": [{"names": ["logs-netmon"],
+   {"name": "syn-audit",
+    "role_descriptors": {"syn_audit": {"indices": [{"names": ["logs-syn"],
       "privileges": ["create_doc", "read", "view_index_metadata"]}]}}}
    ```
 
    Create it as a user. Elasticsearch refuses to create a key with privileges from another API key. Without
    `role_descriptors` the key gets all of your own rights; check it with
-   `GET _security/user/_has_privileges` (with the key) and `{"index": [{"names": ["logs-netmon"], "privileges": ["delete"]}]}`,
+   `GET _security/user/_has_privileges` (with the key) and `{"index": [{"names": ["logs-syn"], "privileges": ["delete"]}]}`,
    which should answer `false`.
 
 3. **Give the key to the dashboard**: paste the `encoded` value on **More → Audit log → Change the audit key or index**,
@@ -196,37 +196,37 @@ index for that name.
 | Field | Meaning |
 |---|---|
 | `@timestamp` | When it happened (UTC). |
-| `event.dataset` | `netmon.audit` (user action) or `netmon.llm` (AI conversation). |
+| `event.dataset` | `syn.audit` (user action) or `syn.llm` (AI conversation). |
 | `event.module`, `event.kind` | Always `netmon`, `event`. |
 | `event.action` | What happened, see the tables above. |
 | `event.outcome` | `success` or `failure`. |
 | `event.category`, `event.type` | ECS categories: `authentication`, `web`, `iam`, `file`, `process`; `access`, `change`, `info`. |
 | `event.duration` | AI call duration in nanoseconds. |
 | `event.id` | Unique id of the entry. |
-| `user.name`, `user.roles` | Who; `admin`, `defender` or `user`. Background work is `netmon (event reviewer)`, `netmon (review job)` or `netmon (event research)`; console commands are `console`. |
+| `user.name`, `user.roles` | Who; `admin`, `defender` or `user`. Background work is `Syn (event reviewer)`, `Syn (review job)` or `Syn (event research)`; console commands are `console`. |
 | `source.ip`, `user_agent.original` | Client address and browser. |
 | `http.request.method`, `http.response.status_code`, `url.path` | The request. |
 | `message` | One-line summary (shown in the list). |
-| `netmon.target` | What the action was about (`username=…`, `id=…`, `eid=…`, `route=…`). |
-| `netmon.params` | Request parameters, secrets redacted (`flattened` type). |
+| `syn.target` | What the action was about (`username=…`, `id=…`, `eid=…`, `route=…`). |
+| `syn.params` | Request parameters, secrets redacted (`flattened` type). |
 | `gen_ai.system` | Provider: `lmstudio` (the built-in local OpenAI-compatible server; the id is historical), the id of an AI provider added on AI pipeline (`api:<id>`), `review job` or `event research`. |
 | `gen_ai.request.model` | Model name. |
 | `gen_ai.prompt`, `gen_ai.completion` | What Syn sent and what the model answered (full text, searchable). |
 | `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens` | Tokens when the provider reports them. |
-| `netmon.llm.purpose` | `chat`, `correlation-review`, `review-input`, `review-copy`, `research-input`, `research-result`, `research-hostnotes`. |
-| `netmon.llm.system_prompt` | The instructions given to the model. |
-| `netmon.llm.session_id`, `netmon.llm.tools`, `netmon.llm.status`, `netmon.llm.error` | Chat session, tools used, how the turn ended, error text. |
+| `syn.llm.purpose` | `chat`, `correlation-review`, `review-input`, `review-copy`, `research-input`, `research-result`, `research-hostnotes`. |
+| `syn.llm.system_prompt` | The instructions given to the model. |
+| `syn.llm.session_id`, `syn.llm.tools`, `syn.llm.status`, `syn.llm.error` | Chat session, tools used, how the turn ended, error text. |
 
 ## Searching in Kibana
 
-Create a data view for `logs-netmon` with time field `@timestamp`. Useful KQL queries:
+Create a data view for `logs-syn` with time field `@timestamp`. Useful KQL queries:
 
 ```
 event.action : "auth.login" and event.outcome : "failure"           # failed sign-ins
-event.outcome : "failure" and event.dataset : "netmon.audit"        # everything refused or failed
+event.outcome : "failure" and event.dataset : "syn.audit"        # everything refused or failed
 user.name : "alex" and not event.action : "page.view"               # what one person changed
 event.action : users.*                                              # account and role changes
-event.dataset : "netmon.llm" and gen_ai.completion : "malicious"    # AI answers that said "malicious"
+event.dataset : "syn.llm" and gen_ai.completion : "malicious"    # AI answers that said "malicious"
 event.action : "llm.chat" and gen_ai.prompt : *password*            # chat messages mentioning passwords
 ```
 
@@ -242,7 +242,7 @@ day). User actions are a few hundred a day. An entry with a prompt and answer is
 To keep, for example, 90 days, delete old entries on a schedule with an account that can (the dashboard's key can't):
 
 ```
-POST logs-netmon/_delete_by_query
+POST logs-syn/_delete_by_query
 {"query": {"range": {"@timestamp": {"lt": "now-90d"}}}}
 ```
 
@@ -261,7 +261,7 @@ or move to a data stream with an ILM policy if you want rollover and automatic d
 | No research-job entries | They appear when the review job runs (`enrich.sh events` / `copy`) or someone clicks **Send to research** (`put` / `kbput`), and only if *Send researcher events* is on. |
 | No event reviewer entries | *Send event reviewer events* is off, or the event reviewer is idle (no undecided links). |
 
-On startup the container log says `audit log -> <url>/logs-netmon (key set)` or `(key NOT set - spooling)`.
+On startup the container log says `audit log -> <url>/logs-syn (key set)` or `(key NOT set - spooling)`.
 
 ## Code map
 
@@ -279,10 +279,10 @@ On startup the container log says `audit log -> <url>/logs-netmon (key set)` or 
 
 ## Daily indices and retention
 
-Since the daily split the dashboard writes to `logs-netmon.YYYY.MM.DD` and (re)installs the index template
-`netmon-audit` for `logs-netmon` and `logs-netmon.*` at start-up (needs `manage_index_templates` on the audit key; if it
+Since the daily split the dashboard writes to `logs-syn.YYYY.MM.DD` and (re)installs the index template
+`netmon-audit` for `logs-syn` and `logs-syn.*` at start-up (needs `manage_index_templates` on the audit key; if it
 lacks it, install `docs/audit_index_template.json` by hand - the status shows `template: not updated`). The daily
-name uses a dot (`logs-netmon.2026.10.31`), not a hyphen: `logs-netmon-<day>` would match Security Onion's `logs-*-*`
+name uses a dot (`logs-syn.2026.10.31`), not a hyphen: `logs-syn-<day>` would match Security Onion's `logs-*-*`
 template and become a data stream, which also blocks the template update. With the dot no Security Onion template
-matches, so the daily indices are plain indices with Syn's fixed mapping. Delete old days with a rule on `logs-netmon.*` (index age or the date in the name);
-the audit key needs `create_doc`, `create_index` and `read` on `logs-netmon.*`.
+matches, so the daily indices are plain indices with Syn's fixed mapping. Delete old days with a rule on `logs-syn.*` (index age or the date in the name);
+the audit key needs `create_doc`, `create_index` and `read` on `logs-syn.*`.

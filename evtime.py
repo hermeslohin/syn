@@ -1,7 +1,7 @@
 #!/usr/bin/python3
-"""Event times from Elasticsearch: when the activity behind an event actually happened, not when netmon saw it.
+"""Event times from Elasticsearch: when the activity behind an event actually happened, not when Syn saw it.
 
-netmon records an event when a report / time range lists it (events.first_seen / last_seen, event_fires.seen) and keeps
+Syn records an event when a report / time range lists it (events.first_seen / last_seen, event_fires.seen) and keeps
 the analysis window it came from (t0..t1). Neither is the time the thing happened. This job looks up the Security Onion
 records behind each event inside that window and stores the first and last @timestamp:
 

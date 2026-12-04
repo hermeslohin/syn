@@ -485,7 +485,7 @@ Research is how Syn tells them apart. Each layer below adds evidence to the even
 | Related events | Did other devices or other detections join in at the same time? | **Related** count, correlated artifacts |
 | Web sources | *Why* is a legitimate CDN listed? (a report: the vendor was hijacked to serve a malicious script) | 🌍 **Web sources**, linked `[W1]` `[W2]` in the reason |
 | **Researched artifacts** | Did the attack *reach this network*? Every attacker domain, URL, IP and hash the report names, checked in 30 days of logs | 🔬 **Researched artifacts**, *seen here* / *not seen here* |
-| Indicator notes | Is this domain / IP / hash known bad, and which article says so? (kept for every later event) | 📝 on the artifact, Devices → Notes |
+| Indicator notes | Is this domain / IP / hash known bad, and which article says so? (kept for every later event) | 📝 on the artifact, Network → DNS, TLS and IPs |
 | Your notes | What is this device, who uses it, is this expected? | 📝 host and artifact notes |
 
 **Steps**

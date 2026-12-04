@@ -98,7 +98,7 @@ class SpecTest(unittest.TestCase):
         self.assertEqual(evtime.resolve("alert|7", "alert", item, {}, "", 5000, 5000, es), (3800, 3800))
 
     def test_nothing_found_is_none(self):
-        """No matching record -> (None, None), so the page falls back to when netmon saw it.
+        """No matching record -> (None, None), so the page falls back to when Syn saw it.
         REQ: EVT-01"""
         self.assertEqual(evtime.resolve(f"ti|in|{EXT['bad']}", "ti", {}, {}, "", 1000, 2000, FakeES([])), (None, None))
 

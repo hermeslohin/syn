@@ -106,7 +106,7 @@ Hosts then appear on the dashboard's **Endpoints** page after the next collectio
 ```bash
 cd ~/netmon
 /usr/bin/python3 esq.py logs-zeek-so '{"size":0}'      # connectivity test: prints hit totals
-/usr/bin/python3 collect.py 24                          # → snapshot document `data/<stamp>` in the netmon database
+/usr/bin/python3 collect.py 24                          # → snapshot document `data/<stamp>` in the Syn database
 /usr/bin/python3 analyze.py                             # → `data/<stamp>.analysis` document + baseline
 ```
 
@@ -123,13 +123,13 @@ cd ~/netmon/dashboard && ./deploy.sh
 - **Phone push notifications** need HTTPS with a certificate the phone trusts. A Cloudflare Tunnel (`cloudflared`) pointing at `https://127.0.0.1:8443` with "No TLS Verify" works well. On iPhone, add the site to the Home Screen first, then enable notifications on the Alerts page.
 - The login lockout trusts `CF-Connecting-IP` only from loopback, which is how cloudflared connects.
 
-### Audit log (Elasticsearch `logs-netmon`)
+### Audit log (Elasticsearch `logs-syn`)
 
-Every user action and every AI conversation is written to the Elasticsearch index `logs-netmon` and shown on **More → Audit log** (admins only, see the [user guide](USER_GUIDE.md#more--audit-log)). One-time setup with an Elasticsearch account that can manage templates (Kibana → Dev Tools, or curl):
+Every user action and every AI conversation is written to the Elasticsearch index `logs-syn` and shown on **More → Audit log** (admins only, see the [user guide](USER_GUIDE.md#more--audit-log)). One-time setup with an Elasticsearch account that can manage templates (Kibana → Dev Tools, or curl):
 
-1. Index template (fixed mapping, so prompts and answers are full-text searchable): `PUT _index_template/netmon-audit` with the body in `docs/audit_index_template.json`, then `PUT logs-netmon`.
+1. Index template (fixed mapping, so prompts and answers are full-text searchable): `PUT _index_template/syn-audit` with the body in `docs/audit_index_template.json`, then `PUT logs-syn`.
 2. A key for the dashboard that can only add and read entries:
-   `POST _security/api_key {"name": "netmon-audit", "role_descriptors": {"netmon_audit": {"indices": [{"names": ["logs-netmon"], "privileges": ["create_doc", "read", "view_index_metadata"]}]}}}`
+   `POST _security/api_key {"name": "syn-audit", "role_descriptors": {"syn_audit": {"indices": [{"names": ["logs-syn"], "privileges": ["create_doc", "read", "view_index_metadata"]}]}}}`
    (create it as a user, not with another API key: Elasticsearch refuses keys with privileges derived from an API key).
 3. Paste the `encoded` value on **More → Audit log → Change the audit key or index**, **Test**, **Save** (stored in the Syn database). `NETMON_AUDIT_ES_KEY` in `dashboard/.env` works too.
 
@@ -305,7 +305,7 @@ What it does (`opencti.py`, scheduler job `opencti`, every 15 minutes):
   with the OpenCTI score, source and labels (malware family, campaign). A new hit re-reviews the event, and a
   person's expected / benign verdict never turns a suspicious label on an event with a hit into expected / benign.
 - **Sightings** (on by default): each OpenCTI indicator the watcher sees in traffic gets one sighting by the identity
-  `netmon (<site name>)`; later hits add to its count.
+  `Syn (<site name>)`; later hits add to its count.
 - **Incidents** (off by default): open events the reviewer labelled suspicious at or above the chosen severity and
   confidence become OpenCTI incidents with their external IPs and domains attached (internal addresses stay in the
   description); up to 25 new per run, one per logical event.

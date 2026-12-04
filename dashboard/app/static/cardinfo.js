@@ -126,12 +126,12 @@ window.CARD_INFO = {
 "what": "Security Onion alerts involving this pod."
 },
 "audit|Audit log storage": {
-"source": "Dashboard settings (integrations.json, section audit) and a live count from the Security Onion Elasticsearch index logs-netmon.",
-"use": "Green 'connected' means entries are being written. If Elasticsearch is unreachable or no key is set, entries wait on the dashboard and are sent automatically later. The key only needs create_doc and read on logs-netmon. The two checkboxes switch the event reviewer's (correlation + review job) and event research's entries on or off independently.",
+"source": "Dashboard settings (integrations.json, section audit) and a live count from the Security Onion Elasticsearch index logs-syn.",
+"use": "Green 'connected' means entries are being written. If Elasticsearch is unreachable or no key is set, entries wait on the dashboard and are sent automatically later. The key only needs create_doc and read on logs-syn. The two checkboxes switch the event reviewer's (correlation + review job) and event research's entries on or off independently.",
 "what": "Where the audit log is stored and whether the dashboard can write to it."
 },
 "audit|Filters": {
-"source": "The audit log index (logs-netmon); the lists show the users, actions and models seen in the chosen time range.",
+"source": "The audit log index (logs-syn); the lists show the users, actions and models seen in the chosen time range.",
 "use": "Pick a type, time range, user, action, outcome or model, or search the text (also searches prompts and AI answers). Filters are kept in the address, so a filtered view can be bookmarked.",
 "what": "Narrows the audit log entries below."
 },
@@ -141,8 +141,8 @@ window.CARD_INFO = {
 "what": "Bar chart of audit activity."
 },
 "audit|Entries": {
-"source": "Elasticsearch index logs-netmon, newest first, 50 per page.",
-"use": "Click a row to see all details below. Failed sign-ins and refused requests show outcome 'failure'. Background jobs appear as user 'netmon (...)'.",
+"source": "Elasticsearch index logs-syn, newest first, 50 per page.",
+"use": "Click a row to see all details below. Failed sign-ins and refused requests show outcome 'failure'. Background jobs appear as user 'Syn (...)'.",
 "what": "Every user action and every conversation between the dashboard and an AI model."
 },
 "audit|Entry details": {
@@ -166,7 +166,7 @@ window.CARD_INFO = {
 "what": "Doughnut of all stored link decisions split into Confirmed (related), Rejected (not related) and Set by a person."
 },
 "aireview|Review job": {
-"source": "The review job (review.py), started by the netmon scheduler on a grid anchored at 05:00 UTC (the first run after 05:00 UTC covers 24 h for the device baseline), or by Run now. Its event reviewer is the event reviewer's model (Models card). Settings are in the netmon store (review_cfg.py), run state in review_job.json, notes and run log from enrich.py.",
+"source": "The review job (review.py), started by the Syn scheduler on a grid anchored at 05:00 UTC (the first run after 05:00 UTC covers 24 h for the device baseline), or by Run now. Its event reviewer is the event reviewer's model (Models card). Settings are in the Syn store (review_cfg.py), run state in review_job.json, notes and run log from enrich.py.",
 "use": "Status should be Idle or Running with no failure streak. Run every and the lookback window are set on AI pipeline configuration, Event review (Review job schedule). Run now starts a run within 20 seconds; Pause stops scheduled runs. Expand the run summary to read the latest counts.",
 "what": "Status of the scheduled review job: each run collects and analyzes the latest logs, then the event reviewer compares new events with earlier notes and copies a matching note; everything else waits in the queue. Shows health, event reviewer model, schedule, last run, note coverage and recent runs. The review job never researches events: that happens only when someone clicks Send to research."
 },
@@ -186,7 +186,7 @@ window.CARD_INFO = {
 "what": "Stacked bars of the tokens per day used by event research and Ask AI chat (new input, cache writes, output; grey when the provider gave no cache split) with time and estimated cost as lines (hover a day for the split). Each researched event is listed under Research review, Event research."
 },
 "aiconfig|Event research limits": {
-"source": "Event research settings in the netmon store (research_cfg.py), enforced by research.py before every model call.",
+"source": "Event research settings in the Syn store (research_cfg.py), enforced by research.py before every model call.",
 "use": "Set a $ cap per research a bit above the usual cost and a daily cap as a backstop. The token cap works even when no price is entered.",
 "what": "Cost and size limits of event research, which runs only when someone clicks Send to research: $ per research run, $ per day, tokens per run, batches, web searches per event and web access."
 },
@@ -206,12 +206,12 @@ window.CARD_INFO = {
 "what": "Which model each step of the AI pipeline uses, where it is served and whether it answers right now; below it, the time, tokens and cost of the review job, event research and Ask AI chat per day."
 },
 "aireview|Correlation review": {
-"source": "corr_llm.py / clef.py review state and stored verdicts in the netmon store; review log from Elasticsearch (netmon.review).",
+"source": "corr_llm.py / clef.py review state and stored verdicts in the Syn store; review log from Elasticsearch (syn.review).",
 "use": "Check the status and reviews per minute, then the Review log: Correlation review busy is the share of the period the worker spent in passes (near 100% means it cannot keep up). Settings are on AI pipeline configuration, Correlation review.",
 "what": "The decision model and event reviewer judging the links the correlation script proposes: figures, verdict charts and the review log with the share of time the review is busy."
 },
 "aireview|Event review": {
-"source": "Review job state (review.py, enrich.py), usage records, and the look-up logs in the netmon store.",
+"source": "Review job state (review.py, enrich.py), usage records, and the look-up logs in the Syn store.",
 "use": "Status should be Idle or Running with no failure streak. Run now / Pause are here; schedule, lookback and look-up limits are on AI pipeline configuration, Event review.",
 "what": "The scheduled review job and the event reviewer: runs, events reviewed per day, and its Elasticsearch and web look-ups."
 },
@@ -231,12 +231,12 @@ window.CARD_INFO = {
 "what": "Settings for judging correlation links: the decision model's on/off and thresholds, and the review limits (what is never sent for review)."
 },
 "aiconfig|Event review": {
-"source": "Review job settings (review_cfg.py, lookback.py) and AI configuration (corr_llm.py) in the netmon store.",
+"source": "Review job settings (review_cfg.py, lookback.py) and AI configuration (corr_llm.py) in the Syn store.",
 "use": "Run every saves automatically (5 to 1440 minutes). Lower look-up and note numbers make reviews faster and cheaper.",
 "what": "Settings for the review job and event reviewer: schedule and lookback window, Elasticsearch / web look-ups, and context notes."
 },
 "aiconfig|Research review": {
-"source": "Event research settings (research_cfg.py) in the netmon store.",
+"source": "Event research settings (research_cfg.py) in the Syn store.",
 "use": "Set the caps before sending events to research with a cloud model; a run stops at any cap.",
 "what": "Cost caps and access of event research (Send to research): per-run and per-day dollars, tokens, batches, searches, web and Elasticsearch access."
 },
@@ -251,7 +251,7 @@ window.CARD_INFO = {
 "what": "Events researched with Send to research: money spent today, events researched, average cost and tokens per event, the events still waiting for a person, and a list of each researched event with its model, tokens and cost."
 },
 "aiconfig|Review job schedule": {
-"source": "Review job settings in the netmon store (review_cfg.py) and the lookback window (lookback.py).",
+"source": "Review job settings in the Syn store (review_cfg.py) and the lookback window (lookback.py).",
 "use": "Set how often the review job runs (5 to 1440 minutes, saves automatically), start a run now or pause it, and set how far back each run looks.",
 "what": "When the review job runs and which time window of logs each run collects and analyzes."
 },
@@ -266,7 +266,7 @@ window.CARD_INFO = {
 "what": "How many earlier host and internet notes, and how many characters of them, the event reviewer is given for one event."
 },
 "aiconfig|AI providers": {
-"source": "Admin-entered providers in the dashboard's state volume (llm_providers.json, readable only by netmon).",
+"source": "Admin-entered providers in the dashboard's state volume (llm_providers.json, readable only by Syn).",
 "use": "Add provider: name, type (OpenAI / OpenAI-compatible, or Anthropic), optional base URL, API key, and the models to offer (Fetch from provider lists what the key can use; add prices after a model id for cost estimates). Test checks the key without using tokens. ✎ edits (leave the key empty to keep it), ✕ deletes. Calls per hour caps single calls if something loops.",
 "what": "AI services reached with an API key, any number of them. Their models can be picked for the event reviewer, event research, and the chat."
 },
@@ -276,7 +276,7 @@ window.CARD_INFO = {
 "what": "Status of the event reviewer that decides whether each proposed link between two events is real: model, provider, endpoint, parallel workers, current activity and how much of this snapshot is reviewed."
 },
 "aireview|Verdicts per hour": {
-"source": "Stored correlation verdicts from the corr_llm.py event reviewer (and event research re-reviews) in the netmon store.",
+"source": "Stored correlation verdicts from the corr_llm.py event reviewer (and event research re-reviews) in the Syn store.",
 "use": "Bursts after each snapshot (twice a day) are normal; long gaps while links are awaiting review suggest the model is down or stalled.",
 "what": "Bar chart of how many link decisions the event reviewer made in each of the last 24 hours."
 },
@@ -291,7 +291,7 @@ window.CARD_INFO = {
 "what": "Every alert, finding, vulnerability or misconfiguration in this snapshot that was mapped to an ATT&CK technique, with its source, host and the reason for the mapping. When a technique is selected this card lists only its items."
 },
 "attack|Matrix": {
-"source": "mitre.py: Suricata rule metadata and Security Onion / Elastic Defend technique fields, plus a curated rule table for netmon's own findings, fix-list items and UniFi.",
+"source": "mitre.py: Suricata rule metadata and Security Onion / Elastic Defend technique fields, plus a curated rule table for Syn's own findings, fix-list items and UniFi.",
 "use": "Observed cells are the ones to look at first. Click a technique to filter the item list below to it and see why it was mapped; exposure cells point at hardening work.",
 "what": "The MITRE ATT&CK Enterprise matrix, one column per tactic, showing only techniques that something in this snapshot maps to. Colour shows observed (behaviour seen), exposure only (a weakness that enables it) or all items checked off."
 },
@@ -301,19 +301,19 @@ window.CARD_INFO = {
 "what": "Items in this snapshot that no ATT&CK mapping rule matched, so they do not appear in the matrix."
 },
 "checked|Checked items": {
-"source": "Check-offs stored in the netmon SQLite store, including auto-closes when the AI research verdict is expected or benign (if enabled on the Configuration page).",
+"source": "Check-offs stored in the Syn SQLite store, including auto-closes when the AI research verdict is expected or benign (if enabled on the Configuration page).",
 "use": "Review 'still present' items now and then to make sure they really are fine, and check auto-closed ones. Uncheck an item to restore it to its original list.",
 "what": "Everything checked off elsewhere (baseline findings, fix-list items, endpoint findings, gateway events), newest first, with whether each is still present, fixed or absent in the selected snapshot. Items closed automatically show an 'auto-closed' AI verdict badge."
 },
 "checked|Cleared segmentation": {
-"source": "Your check-offs, saved in the netmon SQLite store on the dashboard host, matched against the violations analyze.py found using the zone rules in the network policy (Settings → Policy and Site).",
+"source": "Your check-offs, saved in the Syn SQLite store on the dashboard host, matched against the violations analyze.py found using the zone rules in the network policy (Settings → Policy and Site).",
 "use": "Cleared flows are hidden from Posture, Risk and correlation. Uncheck one to bring it back. To make an exception permanent for everyone and the nightly analysis, add it to the network policy (Settings → Policy and Site) instead.",
 "what": "Network segmentation violations (traffic between zones that policy says should not happen) that you marked as expected, with why they were flagged and whether they still occur."
 },
 "devices|All hosts": {
 "source": "Zeek conn and DNS logs from Security Onion for the last 24 h (collect.py), names from DHCP/DNS and the DHCP-export inventory, zones and classes from the network policy (Settings → Policy and Site), finding counts from analyze.py baselines.",
 "use": "Sort by Total or Ext peers to spot unusually busy devices; use the Known/Unknown/high-findings tiles above to filter. Click a row to open the per-host page with full detail, findings and charts.",
-"what": "Every internal host netmon has ever seen (the long-term device registry), with name, MAC, vendor, zone, device class, bytes sent/received, connections, external peers, DNS queries, finding count and last seen time. Traffic columns cover the selected time range; hosts with no traffic in it show a 'not in range' badge and zero counts. An 'unknown' badge marks devices not in the inventory; 'agent' marks hosts running Elastic Agent."
+"what": "Every internal host Syn has ever seen (the long-term device registry), with name, MAC, vendor, zone, device class, bytes sent/received, connections, external peers, DNS queries, finding count and last seen time. Traffic columns cover the selected time range; hosts with no traffic in it show a 'not in range' badge and zero counts. An 'unknown' badge marks devices not in the inventory; 'agent' marks hosts running Elastic Agent."
 },
 "devices|Gateway clients first seen in window": {
 "source": "UniFi gateway API (known and currently online clients), filtered on the gateway's own first-seen timestamp falling inside the snapshot window.",
@@ -326,7 +326,7 @@ window.CARD_INFO = {
 "what": "Clients currently connected to the gateway (wired or Wi-Fi) whose MAC is not in the home device list, with name, MAC and network."
 },
 "devices|New devices": {
-"source": "analyze.py compares each device (keyed by MAC, else IP) against the device registry in the netmon store, which remembers first and last sighting of everything Zeek has ever seen. A first-ever sighting also raises a 'new-device' finding (high if not in inventory, medium if known).",
+"source": "analyze.py compares each device (keyed by MAC, else IP) against the device registry in the Syn store, which remembers first and last sighting of everything Zeek has ever seen. A first-ever sighting also raises a 'new-device' finding (high if not in inventory, medium if known).",
 "use": "Anything here you don't recognise deserves a look: check the vendor/MAC and hostname, then click the device to see what it talked to. Expected after adding a new gadget; worrying if it appeared unannounced or contacts many external peers.",
 "what": "Devices seen on the network for the very first time during this snapshot's 24-hour window."
 },
@@ -336,7 +336,7 @@ window.CARD_INFO = {
 "what": "Table of hosts with a sparkline of their daily traffic across the baseline snapshots, sorted by total volume (top 25)."
 },
 "devices|Top hosts over time": {
-"source": "The baseline history in the netmon store: analyze.py folds in one snapshot per day (at least 23 h apart) and keeps the last 30, based on Zeek conn logs.",
+"source": "The baseline history in the Syn store: analyze.py folds in one snapshot per day (at least 23 h apart) and keeps the last 30, based on Zeek conn logs.",
 "use": "Look for a sudden jump or a new line climbing into the top 10; steady lines are normal. Click a line to drill down to that host's detail page.",
 "what": "Line chart of total bytes for the 10 busiest hosts across the banked baseline snapshots, one point per daily 24-hour record."
 },
@@ -491,7 +491,7 @@ window.CARD_INFO = {
 "what": "Suricata IDS signatures that fired with this device as source or destination, with severity, verdict, role, hit count and last time."
 },
 "device|Identity": {
-"source": "MAC/vendor/hostname from Zeek conn and DHCP logs in Security Onion; zone and class from the network policy (Settings → Policy and Site) and your inventory; first/last/days seen from the netmon device registry kept across snapshots. A note may come from the scheduled AI triage.",
+"source": "MAC/vendor/hostname from Zeek conn and DHCP logs in Security Onion; zone and class from the network policy (Settings → Policy and Site) and your inventory; first/last/days seen from the Syn device registry kept across snapshots. A note may come from the scheduled AI triage.",
 "use": "Check that the vendor and hostname match what you expect for this device. 'unknown' means it is not in your inventory: identify and add it. Several other IPs, or a very recent first-seen date, deserve a second look. Click the agent link for endpoint detail.",
 "what": "Who this device is: IP, MAC, vendor (from the MAC prefix), DHCP hostname, network zone and device class, inventory name, first/last seen and days seen, other IPs it has used, and any linked Elastic Agent host."
 },
@@ -546,7 +546,7 @@ window.CARD_INFO = {
 "what": "Which programs on this host made network connections, how many events, and a sample of destinations."
 },
 "device|Notable syslog": {
-"source": "Elastic Agent system syslog (logs-system.syslog) in Security Onion, matched against netmon's pattern list, for the snapshot window.",
+"source": "Elastic Agent system syslog (logs-system.syslog) in Security Onion, matched against Syn's pattern list, for the snapshot window.",
 "use": "Investigate-level categories first. Occasional entries can be normal; repeated or growing counts point to a failing disk, memory pressure or a tampering attempt. The sample line shows the actual message.",
 "what": "Syslog messages on this host matching notable patterns (e.g. disk or hardware errors, OOM kills, service crashes, logging or security changes), by category with severity, count, last time and a sample."
 },
@@ -823,7 +823,7 @@ window.CARD_INFO = {
 "netmap|All hosts": {
 "source": "Merged from Zeek traffic in the latest snapshot, the DHCP inventory, the ~30-day baseline registry and UniFi clients not in inventory; agent status from Elastic Agent; risk from risk.py.",
 "use": "Watch for Inventory 'no' (unknown device) and missing agents on computers. Click a row to highlight it on the map; click the host name to open its page.",
-"what": "Every internal host netmon knows about, with zone, name, IP, MAC, vendor, class, whether active this snapshot, in the inventory, running an endpoint agent, plus risk and open issues."
+"what": "Every internal host Syn knows about, with zone, name, IP, MAC, vendor, class, whether active this snapshot, in the inventory, running an endpoint agent, plus risk and open issues."
 },
 "netmap|Zones": {
 "source": "Zones and subnets from the network policy (Settings → Policy and Site); hosts merged from live traffic (Zeek), DHCP inventory, the baseline device registry and UniFi clients; risk from risk.py and issues from the Fix list.",
@@ -1026,9 +1026,9 @@ window.CARD_INFO = {
 "what": "Blocklisted internet IPs whose inbound connections to your network were answered, with feeds, bytes, the internal targets and ports."
 },
 "threatintel|Indicator lookup": {
-"source": "The feed files in netmon's intel folder (abuse.ch URLhaus, ThreatFox, Feodo, SSLBL, ET compromised, CINS, Spamhaus DROP), matched by the dashboard server; domain age comes from the cached RDAP lookups.",
+"source": "The feed files in Syn's intel folder (abuse.ch URLhaus, ThreatFox, Feodo, SSLBL, ET compromised, CINS, Spamhaus DROP), matched by the dashboard server; domain age comes from the cached RDAP lookups.",
 "use": "Type an indicator and press Check, or click any lookup link or underlined value in the tables below to fill it in. Not listed is normal; a hit on a malware or C2 feed deserves a look at which internal host talked to it.",
-"what": "Checks a single IP address, domain or JA3 hash against every threat-intel feed netmon has downloaded, and shows which lists (if any) contain it, plus the domain registration date when known."
+"what": "Checks a single IP address, domain or JA3 hash against every threat-intel feed Syn has downloaded, and shows which lists (if any) contain it, plus the domain registration date when known."
 },
 "threatintel|Listed domains / server names": {
 "source": "Zeek dns and ssl logs from Security Onion, last 24 h, for internal clients, matched (including parent domains) against the URLhaus and ThreatFox host lists.",
@@ -1156,7 +1156,7 @@ window.CARD_INFO = {
 "what": "Heat map of internal traffic between network zones: each cell shows connections and bytes from one zone to another."
 },
 "users|Accounts": {
-"source": "The dashboard's own user store (auth.py) and per-user notification preferences in the netmon store.",
+"source": "The dashboard's own user store (auth.py) and per-user notification preferences in the Syn store.",
 "use": "Click Assign to limit a user's push notifications and alert count to their devices. Reset a password or delete accounts that are no longer used; deleted or reset users are signed out immediately.",
 "what": "All dashboard user accounts with creation date, last sign-in, last password change and the devices each user is responsible for."
 },

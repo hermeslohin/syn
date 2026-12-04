@@ -1,4 +1,4 @@
-// netmon service worker: shows Web Push notifications for urgent alerts. No offline caching.
+// Syn service worker: shows Web Push notifications for urgent alerts. No offline caching.
 self.addEventListener("install", () => self.skipWaiting());
 self.addEventListener("activate", (e) => e.waitUntil(self.clients.claim()));
 

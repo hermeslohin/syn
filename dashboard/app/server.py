@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""netmon dashboard - stdlib-only HTTPS server.
+"""Syn dashboard - stdlib-only HTTPS server.
 
-Reads the netmon pipeline output (mounted read-only at /netmon) and serves a
+Reads the Syn pipeline output (mounted read-only at /netmon) and serves a
 single-page dashboard plus a small JSON API. Data is re-read on every request
 (with an mtime cache), so new snapshots appear without restarting.
 """
@@ -33,7 +33,7 @@ USER_GET = {"/api/tuning", "/api/me", "/api/account", "/api/site", "/api/alerts"
 USER_POST = {"/api/logout", "/api/account/password", "/api/account/welcome", "/api/push/subscribe", "/api/push/unsubscribe", "/api/push/test",
              "/api/alerts/read", "/api/kb/event", "/api/audit/view", "/api/research/request"}  # /api/kb/event: own notes on own devices' events only (checked below)
 ADMIN_POST = ("/api/users", "/api/config/", "/api/llm/config", "/api/llm/esqueries", "/api/llm/websearch", "/api/llm/lookupplan", "/api/llm/webcache", "/api/llm/clef", "/api/llm/notes", "/api/llm/research", "/api/llm/review", "/api/aireview/clear-", "/api/llm/providers",
-              "/api/llm/chat-es")  # chat-es: an Elasticsearch-search switch (ACCESS_CONTROL.md: admin only)
+              "/api/llm/chat-es", "/api/esqreview")  # chat-es: an Elasticsearch-search switch (ACCESS_CONTROL.md: admin only)
 DEFENDER_POST = ("/api/llm/review-limits",)  # analyst work (Review limits, suppress rules): defenders too, despite the /api/llm/review prefix
 
 
@@ -1022,13 +1022,13 @@ def issue_tracker():
 
 
 def with_software_vulns(tr):
-    """Merge open findings from the netmon software security scan (store.sec_findings) into the tracker as issues."""
+    """Merge open findings from the Syn software security scan (store.sec_findings) into the tracker as issues."""
     try:
         sv = store.sec_list()
     except Exception:
         return tr
     mk = lambda f: {"key": f["key"], "dev": "", "source": "secscan", "severity": f["severity"], "category": "Software vulnerability",
-                    "title": f["title"], "ip": SELF_IP, "host": SELF_HOST, "target": f"netmon ({f['location']})",
+                    "title": f["title"], "ip": SELF_IP, "host": SELF_HOST, "target": f"Syn ({f['location']})",
                     "fix": f["fix"] or "", "evidence": f"{f['tool']}: {f['location']} {f.get('detail') or ''}".strip(),
                     "first_seen": f["first_seen"], "last_seen": f["last_seen"], "occurrences": 1, "checked": 1,
                     "status": "open" if f["status"] == "open" else "fixed", "fixed_at": f.get("fixed_at"), "recurring": False}
@@ -1039,7 +1039,7 @@ def with_software_vulns(tr):
     return out
 
 
-# ---------------------------------------------------------------- audit log (audit.py -> Elasticsearch logs-netmon)
+# ---------------------------------------------------------------- audit log (audit.py -> Elasticsearch logs-syn)
 AUDIT_GET = {"/api/ti/lookup": "ti.lookup", "/api/audit": "audit.search", "/api/audit/doc": "audit.open", "/api/k8s/pod": "k8s.pod_logs", "/api/k8s/map": "k8s.map", "/api/k8s/cis": "k8s.cis", "/api/k8s/images": "k8s.images"}
 AUDIT_TARGET = ("username", "doc", "id", "eid", "key", "pair", "event", "section", "kind", "title", "subject", "route", "provider", "model")
 
@@ -1067,7 +1067,7 @@ MIME = {".html": "text/html; charset=utf-8", ".js": "application/javascript",
 
 
 class H(BaseHTTPRequestHandler):
-    server_version = "netmon"
+    server_version = "Syn"
     sys_version = ""  # don't advertise the Python version
     # HTTP/1.1 keep-alive: a page load makes 10-30 API calls; reusing the TLS connection saves a handshake per call (the
     # handshake runs in the accept loop, so it also serialised concurrent requests). Every response sends Content-Length;
@@ -1404,9 +1404,19 @@ class H(BaseHTTPRequestHandler):
                 return self._json({**r, "review": review_job(), "admin": True})
             if u.path == "/api/llm/config":  # choose the model of the event reviewer (also used by the review job), event research or the chat
                 sec, prov, model = str(body.get("section", "")), str(body.get("provider", "")), str(body.get("model", ""))[:120]
-                if sec not in ("correlation", "research", "chat") or not llm_allowed(prov, model):
+                if sec == "es_writer" and not prov:
+                    return self._json({"ok": True, sec: corr_llm.set_es_writer("", "", user)})
+                if sec == "es_writer" and (prov == "claude-app" or llm_allowed(prov, model)):
+                    return self._json({"ok": True, sec: corr_llm.set_es_writer(prov, model, user)})
+                if sec == "es_planner" and not prov:  # no dedicated planner: the event reviewer plans its own searches
+                    res = corr_llm.set_es_planner("", "", user)
+                    print(f"llm config: {user} set es_planner -> none (event reviewer plans)", file=sys.stderr)
+                    return self._json({"ok": True, sec: res})
+                if sec not in ("correlation", "research", "chat", "es_planner") or not llm_allowed(prov, model):
                     return self._json({"error": "unknown section, provider or model"}, 400)
-                if sec == "correlation":
+                if sec == "es_planner":
+                    res = corr_llm.set_es_planner(prov, model, user)
+                elif sec == "correlation":
                     corr_llm.set_correlation(prov, model, user)
                     res = corr_llm.config()["correlation"]
                 elif sec == "chat":
@@ -1417,6 +1427,26 @@ class H(BaseHTTPRequestHandler):
                     res = research_settings()
                 print(f"llm config: {user} set {sec} -> {prov}/{model}", file=sys.stderr)
                 return self._json({"ok": True, sec: res})
+            if u.path == "/api/esqreview":  # admin (ADMIN_POST): Elasticsearch planning review - save verdicts / run own search
+                import esqreview
+                try:
+                    if body.get("action") == "run":
+                        return self._json({"ok": True, "result": esqreview.run(body.get("id"), body.get("query"))})
+                    if body.get("action") == "justify":
+                        return self._json({"ok": True, **esqreview.justify(body.get("id"), body.get("query"))})
+                    if body.get("action") == "translate":
+                        return self._json({"ok": True, **esqreview.translate(body.get("id"), body.get("text"), user)})
+                    if body.get("action") == "accept_all":
+                        r = esqreview.accept_all(user)
+                        print(f"esqreview: {user} accepted all suggested thumbs: {r}", file=sys.stderr)
+                        return self._json({"ok": True, **r})
+                    if body.get("action") == "save":
+                        return self._json({"ok": True, "item": esqreview.save(body.get("id"), body.get("marks") or {}, body.get("mine") or [], body.get("note"), user)})
+                except KeyError:
+                    return self._json({"error": "no such item"}, 404)
+                except (TypeError, ValueError, RuntimeError) as e:
+                    return self._json({"error": str(e)[:300]}, 400)
+                return self._json({"error": "bad action"}, 400)
             if u.path == "/api/llm/chat-es":  # may the Ask AI chat search Elasticsearch
                 res = corr_llm.set_chat_es(bool(body.get("enabled")), user)
                 print(f"llm chat-es: {user} set enabled={res['enabled']}", file=sys.stderr)
@@ -1434,13 +1464,13 @@ class H(BaseHTTPRequestHandler):
             if u.path == "/api/llm/clef":  # decision model stage of the correlation review: on/off and yes thresholds
                 import clef
                 try:
-                    res = clef.set_config(user, body.get("enabled"), body.get("related_min"))
+                    res = clef.set_config(user, body.get("enabled"), body.get("related_min"), body.get("api_key"), bool(body.get("clear_key")))
                 except (TypeError, ValueError) as e:
                     return self._json({"error": str(e)[:200]}, 400)
                 pass  # logged by the generic POST audit
-                print(f"llm clef: {user} set enabled={res['enabled']} related_min={res['related_min']}", file=sys.stderr)
+                print(f"llm clef: {user} set enabled={res['enabled']} related_min={res['related_min']} key_set={res['key_set']}", file=sys.stderr)
                 return self._json({"ok": True, "clef": res})
-            if u.path == "/api/llm/webcache":  # netmon web cache: on/off, days kept, or clear it
+            if u.path == "/api/llm/webcache":  # Syn web cache: on/off, days kept, or clear it
                 try:
                     res = corr_llm.clear_web_cache(user) if body.get("action") == "clear" else corr_llm.set_web_cache(bool(body.get("enabled")), body.get("days"), user)
                 except (TypeError, ValueError) as e:
@@ -1530,7 +1560,7 @@ class H(BaseHTTPRequestHandler):
                     print(f"review-limits: {user}: rejected: {e}", file=sys.stderr)
                     return self._json({"error": str(e)[:300]}, 400)
                 cleared = 0
-                if body.get("ids_suppress") or body.get("unids_suppress"):  # IDS signature (+ optional host): hidden everywhere in netmon
+                if body.get("ids_suppress") or body.get("unids_suppress"):  # IDS signature (+ optional host): hidden everywhere in Syn
                     try:
                         if body.get("unids_suppress"):
                             store.ids_suppress_remove(body["unids_suppress"])
@@ -1687,10 +1717,13 @@ class H(BaseHTTPRequestHandler):
                         ev = eventstore.artifact_event(eid)
                         order = ("dev", "find", "sig", "ip", "dns", "proc", "user", "port")
                         keys = kb.clean_scope(sorted(kb.scope_keys(eid, ev), key=lambda k: (order.index(k.split(":")[0]) if k.split(":")[0] in order else 9, k)))
+                        wild = kb.clean_scope(kb.dns_wild_keys([k[4:] for k in keys if k.startswith("dns:")]))
+                        import intelmatch
+                        ti = intelmatch.snapshot(ev)
                     except Exception as e:  # noqa: BLE001 - a malformed event just offers no artifacts
                         print(f"kb: event artifacts failed: {type(e).__name__}: {e}", file=sys.stderr)
-                        keys = []
-                    return self._json({"ok": True, "arts": keys})
+                        keys, wild, ti = [], [], None
+                    return self._json({"ok": True, "arts": keys, "wild": wild, "ti": ti, "expiry_days": list(kb.EXPIRY_DAYS)})
                 if act == "add":
                     if role == "user" and eid not in {e["id"] for e in my_events(user)["events"]}:
                         print(f"access denied: {user} (user) note on event outside their devices {eid[:80]!r}", file=sys.stderr)
@@ -1698,9 +1731,23 @@ class H(BaseHTTPRequestHandler):
                     vd = str(body.get("verdict") or "").lower()
                     try:
                         sc = body.get("scope") if isinstance(body.get("scope"), list) else None
-                        nid = kb.add_event_note(eid, body.get("text"), user, body.get("label"), role=role, verdict=vd, scope=sc)
+                        ti = None
+                        if vd in kb.SCOPE_VERDICTS:  # the threat intel the event shows now (server-side): new intel later re-arms it
+                            try:
+                                import eventstore
+                                import intelmatch
+                                ti = intelmatch.snapshot(eventstore.artifact_event(eid))
+                            except Exception as e:  # noqa: BLE001
+                                print(f"kb: threat-intel snapshot failed: {type(e).__name__}: {e}", file=sys.stderr)
+                        nid = kb.add_event_note(eid, body.get("text"), user, body.get("label"), role=role, verdict=vd, scope=sc,
+                                                expires_days=body.get("expires_days") or 0, ti_seen=ti)
                     except ValueError as e:
                         return self._json({"error": str(e)}, 400)
+                    if vd in kb.SCOPE_VERDICTS and role != "user" and sc:
+                        n_ = kb.event_note(nid)
+                        bad = kb.dispute_dns_notes(kb._enote(n_)["scope"] if n_ else [], user)
+                        if bad:
+                            print(f"kb: {user}'s {vd} verdict marked {len(bad)} AI note(s) calling its domains bad as rejected: {bad[:20]}", file=sys.stderr)
                     print(f"kb: {user} ({role}) added event note {nid} on {eid[:80]!r}{' verdict ' + vd if vd else ''}{f' scope {len(sc)} artifacts' if sc else ''}{' - pending approval' if role == 'user' else ''}", file=sys.stderr)
                     if vd and role != "user":  # authoritative at once; a User's verdict waits for approval
                         autoclose.person_marked(eid, vd, user, autoclose_inputs)
@@ -1714,13 +1761,17 @@ class H(BaseHTTPRequestHandler):
                     try:
                         n = kb.update_event_note(body.get("id"), body.get("text"), user, role=role,
                                                  verdict=None if vd is None else str(vd), scope=body.get("scope") if isinstance(body.get("scope"), list) else None,
-                                                 author=mine)
+                                                 author=mine, expires_days=body.get("expires_days"))
                     except ValueError as e:
                         return self._json({"error": str(e)}, 400)
                     if not n:
                         print(f"kb: {user} edit of event note {body.get('id')!r} refused/not found", file=sys.stderr)
                         return self._json({"error": "note not found" + (" (you can only edit your own notes)" if mine else "")}, 404)
                     print(f"kb: {user} ({role}) edited event note {n['id']} on {n['eid'][:80]!r}{' verdict ' + n['verdict'] if n['verdict'] else ''}", file=sys.stderr)
+                    if n["verdict"] in kb.SCOPE_VERDICTS and n["status"] == "approved" and role != "user":
+                        bad = kb.dispute_dns_notes(n.get("scope") or [], user)
+                        if bad:
+                            print(f"kb: {user}'s {n['verdict']} verdict marked {len(bad)} AI note(s) calling its domains bad as rejected: {bad[:20]}", file=sys.stderr)
                     if n["verdict"] and n["status"] == "approved":
                         autoclose.person_marked(n["eid"], n["verdict"], user, autoclose_inputs)
                     return self._json({"ok": True, "note": n, "notes": notes_for() if eid else []})
@@ -1728,6 +1779,10 @@ class H(BaseHTTPRequestHandler):
                     n = kb.review_event_note(body.get("id"), act == "approve", user)
                     print(f"kb: {user} ({role}) {act}d event note {body.get('id')!r}", file=sys.stderr)
                     en = kb.event_note(body.get("id")) if n and act == "approve" else None
+                    if en and en.get("verdict") in kb.SCOPE_VERDICTS:
+                        bad = kb.dispute_dns_notes(kb._enote(en)["scope"], user)
+                        if bad:
+                            print(f"kb: approved {en['verdict']} verdict marked {len(bad)} AI note(s) calling its domains bad as rejected: {bad[:20]}", file=sys.stderr)
                     if en and en.get("verdict"):
                         autoclose.person_marked(en["eid"], en["verdict"], user, autoclose_inputs)
                     return self._json({"ok": bool(n), "notes": notes_for() if eid else []})
@@ -2028,12 +2083,21 @@ class H(BaseHTTPRequestHandler):
                 if path == "/api/risk":
                     return self._json(rr)
                 return self._json(lateral.build(res["raw"], res["analysis"], pol, rr, kbn))
+            if path == "/api/esqreview":  # Elasticsearch planning review: list (or ?id= one item with its prompt); admins only
+                if not admin:
+                    return self._json({"error": "admins only"}, 403)
+                import esqreview
+                q = parse_qs(urlparse(self.path).query)
+                if q.get("id"):
+                    it = esqreview.item(q["id"][0])
+                    return self._json(it) if it else self._json({"error": "not found"}, 404)
+                return self._json(esqreview.items())
             if path == "/api/llm/models":
                 return self._json({**llm_models(), "admin": admin})
             if path == "/api/aireview/models":  # AI pipeline monitoring > Models: each model role, its source and up/down
                 import modelstatus
                 return self._json(modelstatus.status(force=(q.get("force") or [""])[0] == "1" and admin))
-            if path == "/api/aireview/log":  # Review log card: correlation passes + review-job runs (Elasticsearch netmon.review)
+            if path == "/api/aireview/log":  # Review log card: correlation passes + review-job runs (Elasticsearch syn.review)
                 import reviewlog
                 try:
                     hrs = max(1, min(int((q.get("hours") or ["24"])[0]), 24 * 30))
@@ -2176,7 +2240,7 @@ class H(BaseHTTPRequestHandler):
                 return self._json({"eid": "", "label": "", "artifacts": []})
             if path == "/api/kb/signatures":  # Security > Event notes: people's notes grouped by the signature they apply to
                 return self._json({"signatures": kb.signature_notes(), "types": kb.SIG_TYPES, "verdicts": list(kb.VERDICTS), "scope_verdicts": list(kb.SCOPE_VERDICTS)})
-            if path == "/api/kb/all":  # the Notes page
+            if path == "/api/kb/all":  # every host note + event note (API; the Notes page was removed)
                 return self._json({"host_notes": kb.host_notes(), "event_notes": kb.all_event_notes()})
             if path == "/api/mitre":
                 sid = (q.get("id") or ["latest"])[0]
@@ -2255,6 +2319,19 @@ class H(BaseHTTPRequestHandler):
                 if role == "user":
                     return self._json({"prefs": store.prefs_get(user), "devices": assigned_devices(user), "locked": True})
                 return self._json({"prefs": store.prefs_get(user), "devices": device_catalog()})
+            if path in ("/esqreview", "/esqreview/"):  # Elasticsearch planning review page; admins only
+                if not admin:
+                    return self._send(403, "admins only", "text/plain")
+                with open(os.path.join(STATIC, "esqreview.html"), "rb") as f:
+                    return self._send(200, f.read(), MIME[".html"], "no-store")
+            if path in ("/training", "/training/"):  # model-training status page written by ~/syn-distill/dash.py into the state dir; admins only
+                if not admin:
+                    return self._send(403, "admins only", "text/plain")
+                try:
+                    with open(os.path.join(STATE, "training_status.html"), "rb") as f:
+                        return self._send(200, f.read(), MIME[".html"], "no-store")
+                except OSError:
+                    return self._send(404, "no training status yet", "text/plain")
             if path in ("/", "/index.html"):
                 path = "/index.html"
             fn = os.path.normpath(os.path.join(STATIC, path.lstrip("/")))
@@ -2306,7 +2383,7 @@ def main():
     mig = auth.migrate_roles()
     if mig:
         print(f"access control: existing accounts made admins: {', '.join(sorted(mig))}", flush=True)
-    try:  # audit log writer (Elasticsearch logs-netmon); spools to /state while ES is unreachable
+    try:  # audit log writer (Elasticsearch logs-syn); spools to /state while ES is unreachable
         audit.start()
         print(f"audit log -> {integrations.es_url() or '(no ES URL)'}/{audit.index()}.YYYY.MM.DD (key {'set' if integrations.audit_key() else 'NOT set - spooling'})", flush=True)
     except Exception as e:  # noqa: BLE001
@@ -2401,7 +2478,7 @@ def main():
     ctx.load_cert_chain(CERT, KEY)
     srv.socket = ctx.wrap_socket(srv.socket, server_side=True, do_handshake_on_connect=False)  # handshake on first read, in the request thread, not the accept loop
     srv.daemon_threads = True
-    print(f"netmon dashboard on https://0.0.0.0:{PORT} (data {ROOT}, users={len(auth.load())})",
+    print(f"Syn dashboard on https://0.0.0.0:{PORT} (data {ROOT}, users={len(auth.load())})",
           flush=True)
     srv.serve_forever()
 

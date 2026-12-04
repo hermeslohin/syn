@@ -73,7 +73,7 @@
     <text x="1213" y="262">Budget per event:</text>
     <text x="1225" y="282">≤ 6 log searches · ≤ 4 web look-ups</text>
     <text x="1213" y="310" font-weight="700" fill="#fef3c7">Asked for: 4 searches + 2 web</text>
-    <text x="1213" y="334" font-size="14" fill="#fcd34d" font-style="italic">Reviewer model · chat API, JSON output</text>
+    <text x="1213" y="334" font-size="14" fill="#fcd34d" font-style="italic">Planner model (or reviewer) · JSON</text>
   </g>
 
   <!-- 4a elasticsearch -->

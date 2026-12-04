@@ -213,7 +213,7 @@
         <td style="text-align:center"><input type="checkbox" class="fd-ser"${f.serious ? " checked" : ""} title="An outbound hit is malware / C2 and raises an alert"></td>
         <td style="text-align:center"><input type="checkbox" class="fd-oc"${f.opencti ? " checked" : ""} title="OpenCTI already brings this data in: skip this feed while the OpenCTI pull is on"></td>
         <td>${f.builtin ? "" : '<label class="small"><input type="checkbox" class="fd-del"> delete</label>'} <button class="fd-test small" type="button">Test</button></td></tr>`;
-    const c = card("Threat-intel feeds", `<div class="sub" style="margin:0 0 6px">Block lists netmon downloads (every 12 h) and matches against DNS look-ups, TLS server names and connections. Turn feeds on or off, point them at another URL (leave blank for the default), or add your own. A feed marked <b>covered by OpenCTI</b> is skipped while the OpenCTI pull is on${octiOn ? " (it is on now)" : " (it is off now, so they run)"}, so the same indicator is not matched twice. <b>Serious</b>: an outbound hit means malware / C2 and raises a Threat-intel alert; otherwise it is reputation context.</div>
+    const c = card("Threat-intel feeds", `<div class="sub" style="margin:0 0 6px">Block lists Syn downloads (every 12 h) and matches against DNS look-ups, TLS server names and connections. Turn feeds on or off, point them at another URL (leave blank for the default), or add your own. A feed marked <b>covered by OpenCTI</b> is skipped while the OpenCTI pull is on${octiOn ? " (it is on now)" : " (it is off now, so they run)"}, so the same indicator is not matched twice. <b>Serious</b>: an outbound hit means malware / C2 and raises a Threat-intel alert; otherwise it is reputation context.</div>
       <div style="overflow-x:auto"><table class="tbl"><thead><tr><th>On</th><th>Feed</th><th>Holds</th><th>URL</th><th>Serious</th><th>Covered by OpenCTI</th><th></th></tr></thead>
         <tbody>${(F.items || []).map(row).join("")}</tbody></table></div>
       <div class="small" style="margin-top:12px"><b>Add a feed</b></div>
@@ -256,7 +256,7 @@
     return c;
   }
   function paintInt(wrap, D, flash) {
-    wrap.innerHTML = `<h2 style="margin:18px 0 4px">Integrations</h2><div class="sub">Where netmon reads its data. Blank fields use the defaults shown, so
+    wrap.innerHTML = `<h2 style="margin:18px 0 4px">Integrations</h2><div class="sub">Where Syn reads its data. Blank fields use the defaults shown, so
       saving an empty form changes nothing. The host jobs (review runs, event research, the watcher every 15 min) use these on their next run.</div>`;
     if (!D.admin) { wrap.insertAdjacentHTML("beforeend", `<div class="card"><div class="empty">Only an admin can view or change integrations.</div></div>`); return; }
     const E = D.elasticsearch, U = D.unifi;
@@ -265,7 +265,7 @@
       fld("elasticsearch-url", "URL", E.url, E.url_fallback || "https://so-manager:9200", `Default (the site settings (Settings → Policy and Site)): <span class="mono">${esc(E.url_fallback || "not set")}</span>`)
       + fld("elasticsearch-key", "API key", "", E.key_set ? E.key_hint : "base64 id:key from Kibana › Stack Management › API keys", keyHelp(E), "password")
       + `<div class="small" style="margin-top:12px"><b>Indices to search</b></div>` + ixRows, E);
-    const cu = intCard("unifi", "UniFi API", "Site Manager API key from <span class=\"mono\">unifi.ui.com › API</span>. netmon reads clients, devices and events through the console connector (read-only).",
+    const cu = intCard("unifi", "UniFi API", "Site Manager API key from <span class=\"mono\">unifi.ui.com › API</span>. Syn reads clients, devices and events through the console connector (read-only).",
       fld("unifi-url", "URL", U.url, U.url_fallback, `Default <span class="mono">${esc(U.url_fallback)}</span> (Ubiquiti cloud). Use your console's address only if you run a local API proxy that speaks the same paths.`)
       + fld("unifi-key", "API key", "", U.key_set ? U.key_hint : "UniFi Site Manager API key", keyHelp(U), "password"), U);
     const Wb = D.web || { provider: "duckduckgo", providers: { duckduckgo: "DuckDuckGo (no key)" } };
@@ -282,7 +282,7 @@
     const ocStatus = O.enabled ? `<div class="small" style="margin:6px 0">Status: ${OS.last_pull ? `${Number(OS.indicators || 0).toLocaleString()} indicators pulled (${Number(OS.high || 0).toLocaleString()} high-confidence, ${Number(OS.hashes || 0).toLocaleString()} hashes, ${Number(OS.filenames || 0).toLocaleString()} file names), last pull ${esc(ft(OS.last_pull))}` : "not pulled yet"}`
       + ` · sightings sent ${Number(OS.sightings_total || 0).toLocaleString()} · incidents ${Number(OS.incidents_total || 0).toLocaleString()}`
       + `${OS.last_error ? ` · <span class="sev-high">last error: ${esc(OS.last_error)}</span>` : ""}</div>` : "";
-    const co = intCard("opencti", "OpenCTI (threat intelligence)", "Optional. netmon pulls indicators from your OpenCTI platform (IPs, domains, file hashes, file names and malware-sample hashes) into the threat-intel matcher and hands every match to the event reviewer, and reports back what it sees. Create a dedicated OpenCTI user for netmon (Settings › Security › Users) and paste its API token; it needs to read indicators and create sightings, observables and incidents.",
+    const co = intCard("opencti", "OpenCTI (threat intelligence)", "Optional. Syn pulls indicators from your OpenCTI platform (IPs, domains, file hashes, file names and malware-sample hashes) into the threat-intel matcher and hands every match to the event reviewer, and reports back what it sees. Create a dedicated OpenCTI user for Syn (Settings › Security › Users) and paste its API token; it needs to read indicators and create sightings, observables and incidents.",
       ocStatus + cb("oc-enabled", O.enabled, "Enabled")
       + fld("opencti-url", "URL", O.url, "https://opencti.example.com", "Base URL of the OpenCTI platform (no /graphql).")
       + fld("opencti-key", "API token", "", O.key_set ? O.key_hint : "OpenCTI user API token", O.key_set ? keyHelp({ ...O, key_fallback: "nothing (the integration stops)" }) : "Write-only: stored on the server and never shown again.", "password")
@@ -294,7 +294,7 @@
       + fld("oc-min", "Minimum score", String(O.min_score), "50", "Indicators below this OpenCTI score are ignored (0–100).", "number")
       + fld("oc-high", "High-confidence score", String(O.high_score), "80", "At or above this score a hit counts as serious and raises a Threat-intel alert, like Feodo or URLhaus.", "number")
       + `<div class="small" style="margin-top:12px"><b>Report back to OpenCTI</b></div>`
-      + cb("oc-sight", O.sightings, "Sightings", "Each OpenCTI indicator netmon sees in traffic gets a sighting by the identity \"netmon (site name)\", with the number of connections / look-ups.")
+      + cb("oc-sight", O.sightings, "Sightings", "Each OpenCTI indicator Syn sees in traffic gets a sighting by the identity \"Syn (site name)\", with the number of connections / look-ups.")
       + cb("oc-inc", O.incidents, "Incidents", "Open events the reviewer labelled suspicious become OpenCTI incidents, with their external IPs and domains attached (internal addresses stay in the description). Up to 25 new per run.")
       + `<label class="cfg-f" style="display:inline-block;margin:4px 16px 4px 22px"><span class="small"><b>Minimum severity</b></span><br><select id="oc-sev">${O.sevs.map((x) => `<option${x === O.incident_min_sev ? " selected" : ""}>${esc(x)}</option>`).join("")}</select></label>`
       + `<label class="cfg-f" style="display:inline-block;margin:4px 0"><span class="small"><b>Minimum reviewer confidence</b></span><br><input id="oc-conf" type="number" min="0.5" max="1" step="0.05" value="${esc(String(O.incident_min_conf))}" style="width:90px"></label>`, O);
@@ -302,7 +302,7 @@
     const kubeCard = (K, isNew) => {
       const c = intCard("kubernetes", isNew ? "Kubernetes API: add a cluster" : `Kubernetes API (read-only): ${esc(K.name)}`,
         isNew ? "Add another cluster. Create the read-only account in it first (docs/kubernetes-readonly.yaml), then paste its token and CA here, Test, Enable and Save."
-          : "A read-only ServiceAccount token lets netmon run the CIS Kubernetes benchmark checks, draw the Kubernetes map and check container images for updates and CVEs. Logs and events come from Security Onion. Test asks the API server what the token may do and says so if it can do more than read. Example manifest: docs/kubernetes-readonly.yaml.",
+          : "A read-only ServiceAccount token lets Syn run the CIS Kubernetes benchmark checks, draw the Kubernetes map and check container images for updates and CVEs. Logs and events come from Security Onion. Test asks the API server what the token may do and says so if it can do more than read. Example manifest: docs/kubernetes-readonly.yaml.",
         (isNew ? fld("kb-name", "Cluster name", "", "e.g. lab", "Lower-case letters, digits and dashes; shown in the cluster filter on the Kubernetes pages.") : "")
         + cb("kb-enabled", K.enabled, "Enabled") + cb("kb-cis", K.cis !== false, "Run CIS benchmark checks", "Every 6 hours (nightly run) and on demand from Devices → Kubernetes. Failed checks become Kubernetes findings.")
         + fld("kubernetes-url", "API server URL(s)", K.url || "", "https://k8s-api.example.lan:6443", "One or more https:// URLs, comma-separated (control-plane nodes); the first that answers is used.")

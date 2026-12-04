@@ -1,14 +1,14 @@
 """Audit log for the dashboard (More > Audit log, #/audit), stored in Elasticsearch in DAILY indices
-`logs-netmon.YYYY.MM.DD` (UTC day of each entry's @timestamp) so retention can delete whole days by index name
-(an ILM / DLM / curator rule on `logs-netmon.*`). The dot, not a hyphen, keeps the name outside Security Onion's
-`logs-*-*` data-stream templates. Reads cover `logs-netmon`, `logs-netmon.*` (and the stray `logs-netmon-*`).
+`logs-syn.YYYY.MM.DD` (UTC day of each entry's @timestamp) so retention can delete whole days by index name
+(an ILM / DLM / curator rule on `logs-syn.*`). The dot, not a hyphen, keeps the name outside Security Onion's
+`logs-*-*` data-stream templates. Reads cover `logs-syn`, `logs-syn.*` (and the stray `logs-syn-*`).
 
 Two kinds of entries (ECS field names, so they also read well in Kibana / Security Onion Hunt):
-  event.dataset = netmon.audit   every user action: sign-in / sign-out, every POST (check-offs, notes, chat,
+  event.dataset = syn.audit   every user action: sign-in / sign-out, every POST (check-offs, notes, chat,
                                  settings, users, AI verdicts...), page views, report downloads, denied requests
-  event.dataset = netmon.review  one entry per correlation review pass that did work or failed, and per finished
+  event.dataset = syn.review  one entry per correlation review pass that did work or failed, and per finished
                                  review-job run (reviewlog.py; AI pipeline monitoring > Review log card)
-  event.dataset = netmon.llm     every conversation between the app and an LLM: Ask AI chat turns, the
+  event.dataset = syn.llm     every conversation between the app and an LLM: Ask AI chat turns, the
                                  event reviewer, the review job's and event research's
                                  results coming back in (enrich.py put). Prompt, system prompt, answer, model,
                                  tokens, seconds, outcome.
@@ -18,7 +18,7 @@ Secrets never reach the log: any parameter whose name looks like a password / ke
 Writing is asynchronous (a daemon thread bulk-indexes every ~2 s) so a slow or unreachable Elasticsearch never
 delays a request. When ES is down or no key is configured yet, entries are appended to /state/audit_spool.jsonl
 (capped) and sent once ES works again. The key (integrations.json "audit", set on the Audit log page) only
-needs create_doc + read on logs-netmon: the dashboard can add audit entries and read them, never change or
+needs create_doc + read on logs-syn: the dashboard can add audit entries and read them, never change or
 delete them.
 """
 import atexit, json, os, queue, re, signal, ssl, sys, threading, time, urllib.error, urllib.request, uuid
@@ -70,18 +70,48 @@ def _cut(s, n=MAX_TEXT):
     return s if len(s) <= n else s[:n] + f"\n… [truncated, {len(s)} chars]"
 
 
-ACTORS = {"netmon (event reviewer)": "reviewer", "netmon (review log)": "reviewer", "netmon (background reviewer)": "reviewer", "netmon (review job)": "reviewer", "netmon (event research)": "researcher",
-          "netmon (research job)": "researcher"}  # last one: entries spooled before the review / research split
+ACTORS = {"Syn (event reviewer)": "reviewer", "Syn (review log)": "reviewer", "Syn (background reviewer)": "reviewer", "Syn (review job)": "reviewer", "Syn (event research)": "researcher",
+          "Syn (research job)": "researcher"}  # last one: entries spooled before the review / research split
+_OLD = "netmon ("  # background-actor prefix used before the rename; such entries are still in the index
+
+
+def disp_user(name):
+    """User name as shown: entries written before the rename are shown under the current actor name."""
+    if name == "netmon":
+        return "Syn"
+    return "Syn (" + name[len(_OLD):] if isinstance(name, str) and name.startswith(_OLD) else name
+
+
+def upgrade(doc):
+    """Bring an entry written before the rename (still queued in the spool) to the current names: dataset syn.*,
+    the syn field group, event.module syn and Syn actor names. Also used by the one-off reindex of the old index."""
+    ev = doc.get("event") if isinstance(doc.get("event"), dict) else None
+    if ev:
+        if str(ev.get("dataset") or "").startswith("netmon."):
+            ev["dataset"] = "syn." + ev["dataset"][7:]
+        if ev.get("module") == "netmon":
+            ev["module"] = "syn"
+    if "netmon" in doc:
+        old = doc.pop("netmon")
+        doc["syn"] = {**old, **doc["syn"]} if isinstance(doc.get("syn"), dict) and isinstance(old, dict) else old
+    if isinstance(doc.get("user"), dict) and doc["user"].get("name"):
+        doc["user"]["name"] = disp_user(doc["user"]["name"])
+    return doc
+
+
+def _user_terms(name):
+    name = str(name)[:200]
+    return [name, _OLD + name[5:]] if name.startswith("Syn (") else [name]
 
 
 def emit(doc):
-    who = ACTORS.get((doc.get("user") or {}).get("name"))
+    who = ACTORS.get(disp_user((doc.get("user") or {}).get("name")))
     if who and not integrations.audit_send(who):  # switched off on the Audit log page (Send event reviewer / researcher events)
         STATUS["skipped"] = STATUS.get("skipped", 0) + 1
         return
     doc.setdefault("@timestamp", _now())
     doc.setdefault("event", {}).setdefault("id", uuid.uuid4().hex)
-    doc["event"].update(kind="event", module="netmon")
+    doc["event"].update(kind="event", module="syn")
     try:
         _q.put_nowait(doc)
     except queue.Full:  # writer is behind (ES slow / backed up): straight to the disk spool, never dropped
@@ -92,7 +122,7 @@ def emit(doc):
 def action(user, act, *, role=None, ip=None, outcome="success", method=None, path=None, status=None, params=None,
            target=None, message=None, category="web", ua=None):
     """One user action."""
-    doc = {"event": {"dataset": "netmon.audit", "category": [category], "type": ["access" if method == "GET" else "change"] if method else ["info"],
+    doc = {"event": {"dataset": "syn.audit", "category": [category], "type": ["access" if method == "GET" else "change"] if method else ["info"],
                      "action": act, "outcome": outcome},
            "user": {"name": str(user or "-")[:80], **({"roles": [role]} if role else {})},
            "message": message or f"{user or '-'} {act} ({outcome})"}
@@ -110,28 +140,28 @@ def action(user, act, *, role=None, ip=None, outcome="success", method=None, pat
     if target:
         nm["target"] = str(target)[:1024]
     if nm:
-        doc["netmon"] = nm
+        doc["syn"] = nm
     emit(doc)
 
 
-def llm(purpose, provider, model, *, user="netmon", system=None, prompt=None, response=None, usage=None, seconds=None,
+def llm(purpose, provider, model, *, user="Syn", system=None, prompt=None, response=None, usage=None, seconds=None,
         error=None, session=None, tools=None, status=None, message=None):
     """One request/answer between the app and an LLM."""
     usage = usage or {}
     tin = usage.get("prompt", usage.get("input_tokens", usage.get("prompt_tokens")))
     tout = usage.get("completion", usage.get("output_tokens", usage.get("completion_tokens")))
     out = "failure" if error or status in ("failed", "cancelled") else "success"
-    doc = {"event": {"dataset": "netmon.llm", "category": ["process"], "type": ["info"], "action": "llm." + purpose, "outcome": out},
-           "user": {"name": str(user or "netmon")[:80]},
+    doc = {"event": {"dataset": "syn.llm", "category": ["process"], "type": ["info"], "action": "llm." + purpose, "outcome": out},
+           "user": {"name": str(user or "Syn")[:80]},
            "gen_ai": {"system": provider or "", "operation": {"name": "chat"}, "request": {"model": model or ""},
                       "prompt": _cut(prompt), "completion": _cut(response)},
-           "netmon": {"llm": {"purpose": purpose}},
+           "syn": {"llm": {"purpose": purpose}},
            "message": message or f"{purpose}: {provider}/{model} for {user}" + (f" - {str(error)[:120]}" if error else "")}
     if seconds is not None:
         doc["event"]["duration"] = int(float(seconds) * 1e9)
     if tin is not None or tout is not None:
         doc["gen_ai"]["usage"] = {"input_tokens": int(tin or 0), "output_tokens": int(tout or 0)}
-    L = doc["netmon"]["llm"]
+    L = doc["syn"]["llm"]
     if system:
         L["system_prompt"] = _cut(system, 12000)
     if session:
@@ -147,16 +177,16 @@ def llm(purpose, provider, model, *, user="netmon", system=None, prompt=None, re
 
 # ---------------------------------------------------------------- Elasticsearch
 def index():
-    """Base name (Audit log settings, default logs-netmon). Entries go to <base>.YYYY.MM.DD, see index_for()."""
+    """Base name (Audit log settings, default logs-syn). Entries go to <base>.YYYY.MM.DD, see index_for()."""
     return integrations.audit_index()
 
 
 def index_for(doc):
-    """Daily write index from the entry's own @timestamp (UTC), e.g. logs-netmon.2026.10.31 - spooled entries land in
+    """Daily write index from the entry's own @timestamp (UTC), e.g. logs-syn.2026.10.31 - spooled entries land in
     the day they happened, not the day they were sent."""
     ts = str(doc.get("@timestamp") or _now())
     day = ts[:10].replace("-", ".") if re.match(r"^\d{4}-\d\d-\d\d", ts) else datetime.now(timezone.utc).strftime("%Y.%m.%d")
-    return f"{index()}.{day}"  # "." not "-": logs-netmon-<day> would match Security Onion's logs-*-* data-stream template
+    return f"{index()}.{day}"  # "." not "-": logs-syn-<day> would match Security Onion's logs-*-* data-stream template
 
 
 def read_pattern():
@@ -177,7 +207,7 @@ def ensure_template():
         t["index_patterns"] = [index(), index() + ".*"]
         for k in [k for k in t if k.startswith(("created_date", "modified_date"))]:  # system-managed: rejected on PUT
             t.pop(k)
-        _es("PUT", "/_index_template/netmon-audit?master_timeout=120s", t, timeout=180)  # cluster-state updates can be slow
+        _es("PUT", "/_index_template/syn-audit?master_timeout=120s", t, timeout=180)  # cluster-state updates can be slow
         STATUS["template"] = "ok"
     except Exception as e:  # noqa: BLE001
         STATUS["template"] = f"not updated: {str(getattr(e, 'reason', e))[:150]}"
@@ -225,6 +255,7 @@ def _action(d):
 def _bulk(docs):
     """Send one chunk. Returns the number stored (409 = stored earlier counts as stored). Entries that are
     permanently malformed go to the dead-letter file; retryable failures raise Retry with those entries."""
+    docs = [upgrade(d) for d in docs]
     body = "".join(json.dumps(_action(d)) + "\n" + json.dumps(d, default=str) + "\n" for d in docs)
     r = _es("POST", "/_bulk", body, ndjson=True, timeout=BULK_TIMEOUT)
     if not r.get("errors"):
@@ -424,13 +455,19 @@ def _loop():
             time.sleep(backoff)
 
 
+def _template_then_loop():
+    """Install the index template before the first write: a daily index created without it gets dynamic mappings
+    (syn.params as objects instead of flattened), and every later entry with a differently shaped param is refused."""
+    ensure_template()
+    _loop()
+
+
 def start():
     with _lock:
         if STATUS["started"]:
             return
         STATUS["started"] = True
-    threading.Thread(target=ensure_template, name="audit-template", daemon=True).start()
-    threading.Thread(target=_loop, name="audit-writer", daemon=True).start()
+    threading.Thread(target=_template_then_loop, name="audit-writer", daemon=True).start()
     atexit.register(_save_queue)
     try:  # docker stop sends SIGTERM: exit normally so atexit spools the in-memory queue
         if threading.current_thread() is threading.main_thread() and signal.getsignal(signal.SIGTERM) in (signal.SIG_DFL, None):
@@ -441,7 +478,7 @@ def start():
 
 # ---------------------------------------------------------------- reading (the Audit log page)
 RANGES = {"1h": "now-1h", "24h": "now-24h", "7d": "now-7d", "30d": "now-30d", "90d": "now-90d"}
-BIG = ("gen_ai.prompt", "gen_ai.completion", "netmon.llm.system_prompt")
+BIG = ("gen_ai.prompt", "gen_ai.completion", "syn.llm.system_prompt")
 
 
 def search(p):
@@ -464,15 +501,18 @@ def search(p):
             flt.append({"range": {"@timestamp": {"gte": rng}}})
     kind = p.get("kind") or "all"
     if kind in ("action", "llm"):
-        flt.append({"term": {"event.dataset": "netmon.audit" if kind == "action" else "netmon.llm"}})
-    for f, field in (("user", "user.name"), ("action", "event.action"), ("outcome", "event.outcome"), ("model", "gen_ai.request.model")):
+        flt.append({"term": {"event.dataset": "syn.audit" if kind == "action" else "syn.llm"}})
+    if p.get("user"):
+        ut = _user_terms(p["user"])
+        flt.append({"term": {"user.name": ut[0]}} if len(ut) == 1 else {"terms": {"user.name": ut}})
+    for f, field in (("action", "event.action"), ("outcome", "event.outcome"), ("model", "gen_ai.request.model")):
         if p.get(f):
             flt.append({"term": {field: str(p[f])[:200]}})
     must = []
     if (p.get("q") or "").strip():
         must.append({"simple_query_string": {"query": str(p["q"])[:300], "default_operator": "and", "lenient": True,
-                                             "fields": ["message", "gen_ai.prompt", "gen_ai.completion", "netmon.target", "netmon.params",
-                                                        "url.path", "user.name", "event.action", "gen_ai.request.model", "netmon.llm.error"]}})
+                                             "fields": ["message", "gen_ai.prompt", "gen_ai.completion", "syn.target", "syn.params",
+                                                        "url.path", "user.name", "event.action", "gen_ai.request.model", "syn.llm.error"]}})
     body = {"size": size, "from": page * size, "track_total_hits": True, "sort": [{"@timestamp": "desc"}],
             "query": {"bool": {"filter": flt, "must": must}},
             "_source": {"excludes": list(BIG)},
@@ -490,27 +530,30 @@ def search(p):
     rows = []
     for h in (r.get("hits") or {}).get("hits", []):
         s = h["_source"]
-        rows.append({"id": h["_id"], "ts": s.get("@timestamp"), "kind": "llm" if (s.get("event") or {}).get("dataset") == "netmon.llm" else "action",
-                     "user": (s.get("user") or {}).get("name"), "role": ((s.get("user") or {}).get("roles") or [""])[0],
+        rows.append({"id": h["_id"], "ts": s.get("@timestamp"), "kind": "llm" if (s.get("event") or {}).get("dataset") == "syn.llm" else "action",
+                     "user": disp_user((s.get("user") or {}).get("name")), "role": ((s.get("user") or {}).get("roles") or [""])[0],
                      "action": (s.get("event") or {}).get("action"), "outcome": (s.get("event") or {}).get("outcome"),
                      "message": s.get("message"), "ip": (s.get("source") or {}).get("ip"),
                      "status": ((s.get("http") or {}).get("response") or {}).get("status_code"),
                      "model": ((s.get("gen_ai") or {}).get("request") or {}).get("model"), "provider": (s.get("gen_ai") or {}).get("system"),
                      "tokens": (s.get("gen_ai") or {}).get("usage"), "seconds": round(((s.get("event") or {}).get("duration") or 0) / 1e9, 2) or None,
-                     "target": (s.get("netmon") or {}).get("target")})
+                     "target": (s.get("syn") or {}).get("target")})
     hist = [{"t": b["key_as_string"] if "key_as_string" in b else b["key"], "ms": b["key"],
              **{x["key"]: x["doc_count"] for x in b.get("kind", {}).get("buckets", [])}}
             for b in (A.get("over_time") or {}).get("buckets", [])]
+    users = {}
+    for u in tb("users"):  # old and current names of the same background actor count as one
+        users[disp_user(u["key"])] = users.get(disp_user(u["key"]), 0) + u["n"]
     return {"total": ((r.get("hits") or {}).get("total") or {}).get("value", 0), "page": page, "size": size, "rows": rows,
-            "users": tb("users"), "actions": tb("actions"), "models": tb("models"), "outcomes": tb("outcomes"), "kinds": tb("kinds"),
+            "users": sorted(({"key": k, "n": n} for k, n in users.items()), key=lambda x: -x["n"]), "actions": tb("actions"), "models": tb("models"), "outcomes": tb("outcomes"), "kinds": tb("kinds"),
             "tokens": {"in": int((A.get("tin") or {}).get("value") or 0), "out": int((A.get("tout") or {}).get("value") or 0)},
             "interval": (A.get("over_time") or {}).get("interval"), "histogram": hist}
 
 
 def review_entries(hours=24, size=200):
-    """netmon.review entries (AI pipeline monitoring > Review log card), newest first, with counts per kind / outcome."""
+    """syn.review entries (AI pipeline monitoring > Review log card), newest first, with counts per kind / outcome."""
     body = {"size": size, "sort": [{"@timestamp": "desc"}], "track_total_hits": True,
-            "query": {"bool": {"filter": [{"term": {"event.dataset": "netmon.review"}}, {"range": {"@timestamp": {"gte": f"now-{int(hours)}h"}}}]}},
+            "query": {"bool": {"filter": [{"term": {"event.dataset": "syn.review"}}, {"range": {"@timestamp": {"gte": f"now-{int(hours)}h"}}}]}},
             "aggs": {"kind": {"terms": {"field": "event.action", "size": 10}, "aggs": {"out": {"terms": {"field": "event.outcome", "size": 5}}}}}}
     r = _es("POST", f"/{read_pattern()}/_search?{RQ}", body)
     return [h["_source"] for h in (r.get("hits") or {}).get("hits", [])], ((r.get("hits") or {}).get("total") or {}).get("value", 0)
@@ -520,7 +563,7 @@ def review_busy(hours=24):
     """Correlation review busy time (AI pipeline monitoring > Review log): all review.correlation_pass entries in the period,
     not just the 200 listed - pass count, summed event.duration and median / longest pass, in seconds."""
     body = {"size": 0, "track_total_hits": True,
-            "query": {"bool": {"filter": [{"term": {"event.dataset": "netmon.review"}}, {"term": {"event.action": "review.correlation_pass"}},
+            "query": {"bool": {"filter": [{"term": {"event.dataset": "syn.review"}}, {"term": {"event.action": "review.correlation_pass"}},
                                           {"range": {"@timestamp": {"gte": f"now-{int(hours)}h"}}}]}},
             "aggs": {"busy": {"sum": {"field": "event.duration"}}, "longest": {"max": {"field": "event.duration"}},
                      "p": {"percentiles": {"field": "event.duration", "percents": [50]}}}}
@@ -536,7 +579,12 @@ def doc(doc_id):
         raise ValueError("bad id")
     r = _es("POST", f"/{read_pattern()}/_search?{RQ}", {"size": 1, "query": {"ids": {"values": [doc_id]}}})
     hits = (r.get("hits") or {}).get("hits") or []
-    return hits[0]["_source"] if hits else None
+    if not hits:
+        return None
+    src = hits[0]["_source"]
+    if isinstance(src.get("user"), dict) and src["user"].get("name"):
+        src["user"]["name"] = disp_user(src["user"]["name"])
+    return src
 
 
 def status():

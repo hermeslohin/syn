@@ -1,15 +1,17 @@
 """Decision-model server (clef) as seen from the host: settings, status and control.
 
-Whatever serves it must implement the System One decision API on loopback (POST /v1/systemone, GET /health).
+Whatever serves it must answer on loopback (GET /health): syn-correlation-flash via OpenAI-compatible chat, or a
+System One server (POST /v1/systemone).
 Two managed backends (setting `backend`; the stored value "patapsco" is kept for compatibility):
-  patapsco (default) = Kubernetes deployment: the model served by SGLang as ModelDeployment default/clef
-            (stack netmon-clef), reached on loopback through a NodePort (http://127.0.0.1:30891, /v1/systemone).
-            Start/stop scale the deployment's replicas; restart replaces the pod (kubectl).
+  patapsco (default) = Kubernetes: syn-correlation-flash served by Patapsco AI's vLLM engine as ModelDeployment
+            default/syn-correlation-flash (stack netmon-ai, k8s/syn-flash-patapsco.yaml), reached only on loopback through
+            the syn-ai-loopback bridge (127.0.0.1:30893 -> Patapsco central-gateway; no NodePort, never reachable from the LAN).
+            Start/stop scale the ModelDeployment's replicas; restart replaces the pod (kubectl).
   host:     llama.cpp llama-server under systemd user unit netmon-clef (clef.sh) on port `port`.
 Any other server: set NETMON_CLEF_URL (dashboard/.env) to its loopback URL; it is then only health-checked.
 
 Used by host_broker.py (POST /clef, for the dashboard's AI pipeline configuration > Decision model server box) and by clef.sh
-(`python3 clef_server.py env` prints the saved settings as shell assignments). Settings live in the netmon database
+(`python3 clef_server.py env` prints the saved settings as shell assignments). Settings live in the Syn database
 (docs table, document "clef_server") - never in a file. Environment variables CLEF_* still override them.
 """
 import glob
@@ -33,7 +35,7 @@ MODEL_DIRS = [d for d in os.environ.get("CLEF_MODELS_DIR", "").split(":") if d] 
 SERVER_DIRS = [d for d in os.environ.get("CLEF_SERVER_DIRS", "").split(":") if d] + [os.path.join(HOME, ".lmstudio", "extensions", "backends")]
 DEFAULTS = {"backend": "patapsco", "gguf": "", "server": "", "port": 8091, "ctx": 32768, "parallel": 4, "batch": 8192}
 BACKENDS_ALLOWED = ("patapsco", "host")
-PAI_NS, PAI_MODEL, PAI_STACK, PAI_PORT = "default", "clef", "netmon-clef", 30891
+PAI_NS, PAI_MODEL, PAI_STACK, PAI_PORT = "default", "syn-correlation-flash", "netmon-ai", 30893
 PAI_URL = f"http://127.0.0.1:{PAI_PORT}"
 LIMITS = {"port": (1024, 65535), "ctx": (2048, 262144), "parallel": (1, 16), "batch": (512, 32768)}
 
@@ -129,7 +131,7 @@ def _kubectl(*args, timeout=30):
 
 
 def _pai_status(s):
-    out = {"backend": "patapsco", "unit": f"Kubernetes {PAI_NS}/{PAI_MODEL} (stack {PAI_STACK})", "settings": s,
+    out = {"backend": "patapsco", "unit": f"Kubernetes {PAI_NS}/{PAI_MODEL} (Patapsco AI, stack {PAI_STACK})", "settings": s,
            "models": [], "servers": [], "url": PAI_URL}
     rc, raw = _kubectl("get", "modeldeployment", PAI_MODEL, "-o", "json")
     if rc:
@@ -141,22 +143,16 @@ def _pai_status(s):
     out["active"] = "active" if reps and ready else ("activating" if reps else "inactive")
     out["enabled"] = "enabled" if reps else "disabled"
     out["replicas"] = reps
-    out["image"] = ((md.get("spec") or {}).get("runtimeConfig") or {}).get("image")
-    try:
-        with urllib.request.urlopen(PAI_URL + "/get_model_info", timeout=3) as r:  # noqa: S310 - loopback
-            p = json.loads(r.read().decode())
-        try:
-            with urllib.request.urlopen(PAI_URL + "/get_server_info", timeout=3) as r:  # noqa: S310 - loopback
-                si = json.loads(r.read().decode())
-        except Exception:  # noqa: BLE001
-            si = {}
-        out["running"] = {"model": p.get("model_path") or "Cloudflare/clef", "slots": si.get("max_running_requests"),
-                          "ctx_per_slot": si.get("context_length"), "build": "SGLang " + str(si.get("version") or "")}
+    out["image"] = ((md.get("spec") or {}).get("runtimeConfig") or {}).get("image") or "Patapsco AI LLM engine (vLLM)"
+    try:  # /health is open; the API itself needs the key, which stays in clef.py
+        with urllib.request.urlopen(PAI_URL + "/health", timeout=3) as r:  # noqa: S310 - loopback
+            r.read()
+        out["running"] = {"model": PAI_MODEL, "slots": None, "ctx_per_slot": None, "build": "vLLM (Patapsco AI)"}
     except Exception as e:  # noqa: BLE001
         out["running"] = None
         out["probe_error"] = f"{type(e).__name__}: {str(e)[:150]}"
     rc, log = _kubectl("logs", f"{PAI_STACK}-{PAI_MODEL}-lws-0", "-c", "vllm", "--tail", "400", timeout=15)
-    out["log"] = [l[:300] for l in log.splitlines() if "error" in l.lower() or "supervisor" in l or "Uvicorn" in l or "fired up" in l][-12:] if not rc else [log[:300]]
+    out["log"] = [l[:300] for l in log.splitlines() if "error" in l.lower() or "supervisor" in l or "startup complete" in l][-12:] if not rc else [log[:300]]
     return out
 
 

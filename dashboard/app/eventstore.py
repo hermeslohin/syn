@@ -496,9 +496,15 @@ def detail(eid):
                 if (a["kind"], a["value"]) not in have:
                     have.add((a["kind"], a["value"])); x["llm_artifacts"].append(a)
             x["variants"] += 1
+            x.setdefault("vids", []).append(r["id"])
             if (r.get("llm_conf") or 0) > (x.get("llm_conf") or 0):
                 x.update({k: v for k, v in r.items() if k not in ("llm_artifacts", "llm_ats")})
         by[e] = sorted(seen.values(), key=lambda x: -(x.get("llm_conf") or 0))[:40]
+    for L in by.values():  # when each related event happened: first..last time over its merged variants
+        for x in L:
+            ts = [(v.get("et0") or v.get("t0"), v.get("et1") or v.get("t1") or v.get("et0") or v.get("t0")) for v in (ev.get(i) or {} for i in x.pop("vids", []))]
+            ts = [(a, b) for a, b in ts if a]
+            x["span"] = [min(a for a, _ in ts), max(b for _, b in ts)] if ts else None
     return {"fires": fires, "fires_since": since, "occurrences": occ[:500], "n_occurrences": len(occ), "by_event": by, "events": ev,
             "decisions": DI,
             "inputs_since": corr_llm.decision_inputs_since()}
@@ -563,13 +569,13 @@ def _ev_view(eids):
     c = _c()
     for i in range(0, len(eids), 500):
         ch = eids[i:i + 500]
-        for r in c.execute(f"SELECT eid, type, label, sev, link, t0, t1, doc FROM events WHERE eid IN ({','.join('?' * len(ch))})", ch):
+        for r in c.execute(f"SELECT eid, type, label, sev, link, t0, t1, et0, et1, doc FROM events WHERE eid IN ({','.join('?' * len(ch))})", ch):
             try:
                 dd = json.loads(r["doc"] or "{}")
             except ValueError:
                 dd = {}
             out[r["eid"]] = {"type": r["type"], "label": r["label"], "sev": r["sev"], "link": r["link"] or "", "t0": r["t0"], "t1": r["t1"],
-                             "host_ips": (dd.get("host_ips") or dd.get("ips") or [])[:6], "dst_ips": (dd.get("dst_ips") or [])[:6], "arts": (dd.get("arts") or [])[:20]}
+                             "et0": r["et0"], "et1": r["et1"], "host_ips": (dd.get("host_ips") or dd.get("ips") or [])[:6], "dst_ips": (dd.get("dst_ips") or [])[:6], "arts": (dd.get("arts") or [])[:20]}
     for e in eids:  # partner gone from the store (pruned): still list it by id
         out.setdefault(e, {"type": e.split("|")[0], "label": e, "link": "", "t0": None, "t1": None})
     return out

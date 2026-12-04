@@ -170,7 +170,7 @@
     const render = async () => {
       if (!pushOK()) {
         box.innerHTML = isIOS && !standalone
-          ? `On iPhone/iPad, push notifications need the dashboard installed: tap <b>Share → Add to Home Screen</b>, open netmon from the home-screen icon, then come back here and tap Enable.`
+          ? `On iPhone/iPad, push notifications need the dashboard installed: tap <b>Share → Add to Home Screen</b>, open Syn from the home-screen icon, then come back here and tap Enable.`
           : `This browser doesn't support push notifications. The 🔔 in the header still shows new alerts while the page is open.`;
         return;
       }

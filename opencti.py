@@ -7,7 +7,7 @@
              Indicators at or above the high-confidence score go to the *_high lists, which count as SERIOUS.
              A full rebuild runs once a day; in between only indicators updated since the last pull are merged.
   sightings  watch.py hands over every match on an OpenCTI list; each becomes (or bumps) one STIX sighting of that
-             indicator by netmon's own identity (attribute_count = connections / look-ups seen).
+             indicator by Syn's own identity (attribute_count = connections / look-ups seen).
   incidents  (off by default) open events the reviewer labelled suspicious at or above the configured severity and
              confidence become OpenCTI Incidents, with their external IPs / domains attached as observables.
 
@@ -52,7 +52,7 @@ SEV_RANK = {"low": 1, "medium": 2, "high": 3, "urgent": 4}
 OCTI_SEV = {"urgent": "critical", "high": "high", "medium": "medium", "low": "low"}
 NEW_INCIDENTS_PER_RUN = 25
 INCIDENT_LOOKBACK_D = 7
-IDENTITY_DESC = "netmon home network monitor: sightings and incidents reported from Security Onion / UniFi telemetry."
+IDENTITY_DESC = "Syn home network monitor: sightings and incidents reported from Security Onion / UniFi telemetry."
 
 
 class GraphQLError(Exception):
@@ -92,7 +92,7 @@ class Client:
         req = urllib.request.Request(self.url + "/graphql",  # noqa: S310 - __init__ allows http(s) only
                                      json.dumps({"query": query, "variables": variables or {}}).encode(),
                                      {"Content-Type": "application/json", "Authorization": "Bearer " + self.key,
-                                      "User-Agent": "netmon/1.0"}, method="POST")
+                                      "User-Agent": "Syn/1.0"}, method="POST")
         with urllib.request.urlopen(req, context=self.ctx if self.url.startswith("https://") else None, timeout=timeout) as r:  # noqa: S310
             d = json.load(r)
         if d.get("errors"):
@@ -104,7 +104,7 @@ class Client:
         return {"url": self.url, "version": d["about"]["version"], "user": d["me"].get("user_email") or d["me"].get("name"),
                 "indicators": d["indicators"]["pageInfo"]["globalCount"]}
 
-    # -- netmon's identity (author of everything it reports)
+    # -- Syn's identity (author of everything it reports)
     def identity(self, name):
         f = {"mode": "and", "filters": [{"key": "name", "values": [name]}, {"key": "entity_type", "values": ["System"]}], "filterGroups": []}
         e = self.q("query($f:FilterGroup){ identities(first:1, filters:$f){ edges{ node{ id } } } }", {"f": f})["identities"]["edges"]
@@ -462,7 +462,7 @@ def report_sightings(hits, window_min=20):
                 out["no_indicator"] += 1
                 continue
             src = ", ".join(sorted(m["sources"])[:5])
-            out[sight(cli, ident, ind, m["count"], first, last, f"netmon saw {v} in home network traffic" + (f" (from {src})" if src else ""))] += 1
+            out[sight(cli, ident, ind, m["count"], first, last, f"Syn saw {v} in home network traffic" + (f" (from {src})" if src else ""))] += 1
         st["sightings_total"] = int(st.get("sightings_total") or 0) + out["created"] + out["updated"]
         st["last_sighting"] = _now_iso(now)
         store.jdump(st, STATE)
@@ -474,7 +474,7 @@ def report_sightings(hits, window_min=20):
 
 def _ident(cli, st):
     import site_cfg
-    name = f"netmon ({site_cfg.get('site_name') or 'home'})"
+    name = f"Syn ({site_cfg.get('site_name') or 'home'})"
     if st.get("identity_name") != name or not st.get("identity_id"):
         st.update(identity_id=cli.identity(name), identity_name=name)
     return st["identity_id"]
@@ -579,17 +579,17 @@ def report_incidents(cli, cfg, st, ident):
             continue
         if made >= NEW_INCIDENTS_PER_RUN:
             continue
-        desc = (f"{ev['label']}\n\nnetmon {ev['type']} event `{ev['eid']}`, severity {ev['sev']}, seen {ev['n']} time(s) "
+        desc = (f"{ev['label']}\n\nSyn {ev['type']} event `{ev['eid']}`, severity {ev['sev']}, seen {ev['n']} time(s) "
                 f"between {ev['first_seen'][:19]} and {ev['last_seen'][:19]} UTC.\n\nReviewer ({ev['confidence']:.0%} suspicious): {ev['reason']}")
         inc = cli.q("mutation($i:IncidentAddInput!){ incidentAdd(input:$i){ id } }", {"i": {
-            "name": ("netmon: " + ev["label"])[:250], "description": desc[:5000], "severity": OCTI_SEV[ev["sev"]],
-            "incident_type": "alert", "source": "netmon", "first_seen": _iso(ev["first_seen"]), "last_seen": _iso(ev["last_seen"]),
-            "confidence": int(round(ev["confidence"] * 100)), "objectLabel": ["netmon", "netmon-" + ev["type"]], "createdBy": ident}})["incidentAdd"]["id"]
+            "name": ("Syn: " + ev["label"])[:250], "description": desc[:5000], "severity": OCTI_SEV[ev["sev"]],
+            "incident_type": "alert", "source": "Syn", "first_seen": _iso(ev["first_seen"]), "last_seen": _iso(ev["last_seen"]),
+            "confidence": int(round(ev["confidence"] * 100)), "objectLabel": ["syn", "syn-" + ev["type"]], "createdBy": ident}})["incidentAdd"]["id"]
         ips, doms = observables(ev["doc"])
         for kind, vals in (("IPv4-Addr", [i for i in ips if ":" not in i]), ("IPv6-Addr", [i for i in ips if ":" in i]), ("Domain-Name", doms)):
             arg = {"IPv4-Addr": "IPv4Addr", "IPv6-Addr": "IPv6Addr", "Domain-Name": "DomainName"}[kind]
             for v in vals:
-                o = cli.q('mutation($v:%sAddInput){ stixCyberObservableAdd(type:"%s", %s:$v, createdBy:"%s", objectLabel:["netmon"]){ id } }'
+                o = cli.q('mutation($v:%sAddInput){ stixCyberObservableAdd(type:"%s", %s:$v, createdBy:"%s", objectLabel:["syn"]){ id } }'
                           % (arg, kind, arg, ident), {"v": {"value": v}})["stixCyberObservableAdd"]["id"]
                 cli.q("mutation($i:StixCoreRelationshipAddInput!){ stixCoreRelationshipAdd(input:$i){ id } }",
                       {"i": {"fromId": o, "toId": inc, "relationship_type": "related-to", "createdBy": ident}})

@@ -48,10 +48,27 @@ def from_norm(norm, total=None, by="reviewer"):
     for f, v in (norm.get("match") or {}).items():
         if _SAFE_FIELD.match(str(f)):
             parts.append(_vals(f, v if isinstance(v, list) else [v]))
+    anyp = [x for x in (_vals(f, v if isinstance(v, list) else [v]) for f, v in (norm.get("any") or {}).items() if _SAFE_FIELD.match(str(f))) if x]
+    if anyp:
+        parts.append("(" + " or ".join(anyp) + ")" if len(anyp) > 1 else anyp[0])
+    for f, v in (norm.get("exclude") or {}).items():
+        x = _vals(f, v if isinstance(v, list) else [v]) if _SAFE_FIELD.match(str(f)) else None
+        if x:
+            parts.append(f"not {x}")
+    ops = {"gte": ">=", "gt": ">", "lte": "<=", "lt": "<"}
+    for f, r in (norm.get("range") or {}).items():
+        if _SAFE_FIELD.match(str(f)) and isinstance(r, dict):
+            parts.extend(f"{f} {ops[o]} {_scalar(x)}" for o, x in r.items() if o in ops)
+    for f, v in (norm.get("prefix") or {}).items():
+        if _SAFE_FIELD.match(str(f)) and re.fullmatch(r"[\w.:-]+", str(v)):
+            parts.append(f"{f}:{v}*")
+    parts.extend(f"{f}:*" for f in (norm.get("exists") or []) if _SAFE_FIELD.match(str(f)))
+    parts.extend(f"not {f}:*" for f in (norm.get("missing") or []) if _SAFE_FIELD.match(str(f)))
     parts.append(_text_kql(norm.get("text")))
     kql = " and ".join(p for p in parts if p)
     return {"kql": kql, "from": norm.get("start"), "to": norm.get("end"), "index": norm.get("source"), "total": total,
-            "why": str(norm.get("why") or "")[:200], "group_by": norm.get("group_by") or "", "approx": False, "by": by}
+            "why": str(norm.get("why") or "")[:400], "group_by": ", ".join(norm["group_by"]) if isinstance(norm.get("group_by"), list) else norm.get("group_by") or "",
+            "approx": False, "by": by, "found": ""}
 
 
 def _lst(x):
@@ -141,7 +158,7 @@ def from_dsl(index, body, total=None, by="research"):
     ix = _index_kql(index)
     kql = " and ".join(p for p in (ix, f"({kql})" if kql and " or " in kql and ix else kql) if p)
     return {"kql": kql, "from": _time(ctx.get("from"), "now-24h"), "to": _time(ctx.get("to"), "now"), "index": str(index)[:100],
-            "total": total, "why": "", "group_by": "", "approx": bool(ctx["approx"]), "by": by}
+            "total": total, "why": "", "group_by": "", "approx": bool(ctx["approx"]), "by": by, "found": ""}
 
 
 def label(d):
@@ -153,8 +170,9 @@ def clean(d):
     """Validate a descriptor read from storage/an AI-facing path -> trimmed copy or None."""
     if not isinstance(d, dict) or not isinstance(d.get("kql"), str):
         return None
-    out: dict = {k: d.get(k) for k in ("kql", "from", "to", "index", "total", "why", "group_by", "approx", "by")}
+    out: dict = {k: d.get(k) for k in ("kql", "from", "to", "index", "total", "why", "group_by", "approx", "by", "found")}
     out["kql"] = str(out["kql"])[:1000]
+    out["found"] = str(out.get("found") or "")[:600]
     return out
 
 

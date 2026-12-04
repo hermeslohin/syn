@@ -55,7 +55,7 @@ class UnifiCache(unittest.TestCase):
         shutil.rmtree(self.tmp, True)
 
     def test_settings_cache_has_no_credentials(self):
-        """Every write of a legacy (settings) cache blanks controller credentials but keeps what netmon reads.
+        """Every write of a legacy (settings) cache blanks controller credentials but keeps what Syn reads.
         REQ: SEC-06"""
         unifi._csave("legacy-get/setting", {"at": 1, "data": SETTINGS})  # the prewarm() path: raw data straight in
         raw = zlib.decompress(store._dc().execute("SELECT doc FROM docs WHERE name='unifi/legacy-get_setting'").fetchone()[0]).decode()

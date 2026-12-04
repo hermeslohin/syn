@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the netmon test suite and refresh the test docs.
+"""Run the Syn test suite and refresh the test docs.
 
 Usage: python3 tests/run_tests.py [unit|e2e|all] [-v]     (default: all)
 
@@ -20,7 +20,7 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
-import _env  # noqa: E402,F401  isolate before anything imports netmon modules
+import _env  # noqa: E402,F401  isolate before anything imports Syn modules
 
 
 def fingerprint():

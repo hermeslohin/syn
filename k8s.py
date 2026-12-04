@@ -1,7 +1,7 @@
 #!/usr/bin/python3
-"""Kubernetes security monitoring for netmon - read-only Elasticsearch queries against Security Onion ONLY.
+"""Kubernetes security monitoring for Syn - read-only Elasticsearch queries against Security Onion ONLY.
 
-Everything here comes from what the Elastic Agent Kubernetes integration ships to Security Onion; netmon never talks
+Everything here comes from what the Elastic Agent Kubernetes integration ships to Security Onion; Syn never talks
 to the cluster (no kubectl, no API server, no kubeconfig). Sources (default SO data streams):
 
   logs-kubernetes.container_logs-*     container stdout/stderr (filestream /var/log/containers/*.log)

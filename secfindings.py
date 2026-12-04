@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Turn sec_scan.sh output into tracked software-security findings ("vulnerabilities") for the netmon software itself.
+"""Turn sec_scan.sh output into tracked software-security findings ("vulnerabilities") for the Syn software itself.
 
   secfindings.py sync [scan_dir] [--notify new|all|none] [--context "text"]
       parse -> drop reviewed exceptions (sec_accepted.json) -> store.sec_sync() -> app push alert for new/open findings
@@ -19,7 +19,7 @@ import store  # noqa: E402
 SCAN = os.environ.get("NETMON_SCAN_DIR") or os.path.expanduser("~/.cache/netmon/sec")
 ACCEPTED = os.path.join(HERE, "sec_accepted.json")
 import site_cfg as SITE  # noqa: E402
-NM_IP = SITE.get("self_ip")  # the host running netmon + the dashboard: alerts route to users watching it
+NM_IP = SITE.get("self_ip")  # the host running Syn + the dashboard: alerts route to users watching it
 NM_HOST = SITE.get("self_host") or "netmon-host"
 SEV = {"CRITICAL": "high", "HIGH": "high", "MEDIUM": "medium", "LOW": "low", "UNKNOWN": "low", "ERROR": "high",
        "WARNING": "medium", "INFO": "low"}

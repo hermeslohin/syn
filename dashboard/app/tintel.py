@@ -1,5 +1,5 @@
 """Threat-intel helpers for the dashboard: feed health, indicator lookup, per-snapshot trend.
-Reuses netmon's extras.load_feeds()/match_* against the feed files in <netmon>/intel (read-only)."""
+Reuses Syn's extras.load_feeds()/match_* against the feed files in <Syn>/intel (read-only)."""
 import ipaddress, json, os, re, sys, threading, time
 
 ROOT = os.environ.get("NETMON_DIR", "/netmon")

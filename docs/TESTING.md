@@ -143,7 +143,7 @@ These need live credentials or have external side effects. Their logic is unit-t
    ```python
    import os, sys
    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-   import _env  # noqa: E402   - isolation, before any netmon import
+   import _env  # noqa: E402   - isolation, before any Syn import
    ```
 2. Give the class a one-line docstring. Give each test a docstring whose first line says what it verifies in plain English, followed by a `REQ:` line:
    ```python
@@ -188,7 +188,7 @@ Fixed when the Open events and Posture tests were added:
 - USER_GUIDE.md (Open events, Posture), cardinfo.js and the Cleared segmentation text were brought in line with the code (Related works for events of any age, the Triage alarms card, the 5000-row page limit, which nightly report a range follows, cleared flows under show N checked, the threat-intel and JA3 boxes, segmentation not on the Fix list).
 
 Other things noticed while writing the tests (not failures):
-- The audit **Test** button only uses the entered or saved audit key, not `NETMON_AUDIT_ES_KEY`, and an audit form post that includes the key also resets a blank index to `logs-netmon`.
+- The audit **Test** button only uses the entered or saved audit key, not `NETMON_AUDIT_ES_KEY`, and an audit form post that includes the key also resets a blank index to `logs-syn`.
 - The local AI server row shows 3000 calls per hour before its first save and 120 after a save with the field left empty.
 - The 400000-character value cap in `/api/config/cfg` is unreachable: bodies over 64 KB are refused with 413 first.
 - E2E: the audit writer backs off up to 120 s while Elasticsearch is unreachable, so `test_e2e_settings.py` points the audit log at a fake Elasticsearch on loopback instead of reading only the spool.
@@ -240,6 +240,8 @@ Every setting in `tests/settings_inventory.py` (kept in step with the code by `t
 | `llm.esqueries` | AI pipeline configuration > Event reviewer look-ups: Elasticsearch | `/api/llm/esqueries` | SET-25, SET-66 | 3 | 8 |
 | `llm.websearch` | AI pipeline configuration > Event reviewer look-ups: web search | `/api/llm/websearch` | SET-25, SET-66 | 3 | 8 |
 | `llm.lookupplan` | AI pipeline configuration > Event reviewer look-ups first | `/api/llm/lookupplan` | SET-24, SET-66 | 1 | 8 |
+| `llm.es_writer` | AI pipeline configuration > Models: Search writer (planning review page; none = planner / reviewer) | `/api/llm/config` | LLM-12, SET-66 | 7 | 8 |
+| `llm.es_planner` | AI pipeline configuration > Models: Elasticsearch planner (none = the event reviewer plans) | `/api/llm/config` | LLM-11, SET-66 | 7 | 8 |
 | `llm.webcache` | AI pipeline configuration > Syn web cache (on/off, days kept, clear) | `/api/llm/webcache` | WEB-08, SET-66 | 9 | 8 |
 | `llm.chat_es` | Ask AI: may the chat search Elasticsearch | `/api/llm/chat-es` | SET-23, SET-66, SET-69 | 2 | 15 |
 | `push.prefs` | Account > Notifications (which devices alert me) | `/api/push/prefs` | STO-07, SET-68 | 35 | 5 |
@@ -254,7 +256,7 @@ Every setting in `tests/settings_inventory.py` (kept in step with the code by `t
 | `tests/unit/test_alerts_page.py` | 34 | Unit tests for the Alerts page (#/alerts): the alert store's mute / suppress / retention rules, the 15-minute watcher (ALR-02, ALR-05, ALR-06, ALR-07, ALR-08, ALR-09, ALR-10, ALR-11, ALR-12, ALR-13, ALR-14, ALR-15, ALR-16, ALR-17, ALR-18, ALR-19, ALR-20, ALR-21, ALR-22, ALR-23, ALR-24, ALR-25, CFG-05) |
 | `tests/unit/test_alerts_view.py` | 9 | Unit tests for the Alerts page helpers in dashboard/app/eventstore.py: verdicts, web research, artifact notes, detections. (FEAT-03, FEAT-04, FEAT-05, FEAT-06) |
 | `tests/unit/test_analyze.py` | 19 | Unit tests for the pure helpers of analyze.py (device keys, baseline records, deviation statistics). (ANA-01, ANA-30, RISK-03) |
-| `tests/unit/test_audit.py` | 46 | Unit tests for dashboard/app/audit.py: secret redaction, entry building, spooling while Elasticsearch is down. (AUD-01, AUD-02, AUD-03, AUD-05) |
+| `tests/unit/test_audit.py` | 48 | Unit tests for dashboard/app/audit.py: secret redaction, entry building, spooling while Elasticsearch is down. (AUD-01, AUD-02, AUD-03, AUD-05) |
 | `tests/unit/test_auth.py` | 44 | Unit tests for dashboard/app/auth.py: password hashing, user management, roles, sessions and sign-in throttling. (AC-02, AC-05, AC-07, AC-08, AUTH-01, AUTH-02, AUTH-03, AUTH-04, AUTH-05, AUTH-06, AUTH-07, AUTH-08, DASH-03, SEC-06) |
 | `tests/unit/test_autoclose.py` | 15 | Unit tests for dashboard/app/autoclose.py: AI-verdict auto-close of open events (Open events page, any type/age). (OE-20, STO-05, STO-08, STO-12) |
 | `tests/unit/test_backclose.py` | 1 | Back button / back gesture closes the open modal (static/backclose.js) - run under node with a tiny fake DOM + history. (UI-93) |
@@ -262,19 +264,24 @@ Every setting in `tests/settings_inventory.py` (kept in step with the code by `t
 | `tests/unit/test_cert_dns_notes.py` | 5 | Unit tests for DNS, TLS and IPs notes: TLS certificates are artifacts with notes, domain notes reach events about their (STO-13) |
 | `tests/unit/test_class_scope.py` | 11 | Device-class scope of the upload_spike / scan_thresholds / beacon rules (policy classes + by_class): config merge, (CLS-06, CLS-07, CLS-08, CLS-09) |
 | `tests/unit/test_classdefs.py` | 10 | Unit tests for device class definitions and per-class alarm switches (classdefs.py, Settings > Network policy > (CLS-01, CLS-02, CLS-03, CLS-04, CLS-05, UI-92) |
+| `tests/unit/test_clef_apikey.py` | 5 | Decision-model API key (clef.set_config api_key / clear_key): sent as a Bearer header on every request, never (LLM-03) |
 | `tests/unit/test_clef_stage.py` | 9 | Decision-model stage of the correlation review (clef.py + corr_llm.clef_pass / event_pass), against a fake (LLM-03) |
 | `tests/unit/test_config.py` | 35 | Unit tests for the config helpers: site_cfg.py, window.py, lookback.py, review_cfg.py, research_cfg.py. (AC-06, CFG-01, CFG-03, CFG-05, OPS-03, OPS-06, STO-01, STO-02) |
 | `tests/unit/test_config_guard_js.py` | 3 | config.js (Settings > Configuration > Auto-close) under node with a stubbed page: the guard rails save on every change (SET-64) |
 | `tests/unit/test_corr_web.py` | 12 | Unit tests for the event reviewer's web look-ups (corr_llm.py): private-detail filter, cited-source checking, logging + overview. (WEB-07, WEB-08) |
 | `tests/unit/test_correlate.py` | 42 | Unit tests for dashboard/app/correlate.py: artifact extraction, stable ids, topics and the pair scoring in build(). (COR-01, COR-02, COR-03, COR-04, MIT-01, OCTI-10) |
+| `tests/unit/test_es_planner.py` | 7 | Unit tests for the dedicated Elasticsearch planner (AI pipeline configuration > Models): setting, the look-ups-first (LLM-11) |
+| `tests/unit/test_es_query.py` | 16 | Unit tests for the event reviewer's richer Elasticsearch look-ups: es_context.build (any / exclude / range / prefix / (LLM-08, LLM-09, LLM-10) |
+| `tests/unit/test_esq_review.py` | 7 | Unit tests for the Elasticsearch planning review (admin page /esqreview): storage, validation of marks and own searches, (LLM-12) |
 | `tests/unit/test_event_fires.py` | 8 | Unit tests for eventstore firings: only events seen in Elasticsearch fire, overlapping report windows merge into one firing. (FEAT-01, FEAT-02) |
 | `tests/unit/test_event_window.py` | 20 | Event window (lookback.py): one setting for the correlation window, the review job's coverage and the event (EVW-01, EVW-02, EVW-03, EVW-04, EVW-05, EVW-06, EVW-07, EVW-11, OPS-03) |
 | `tests/unit/test_evtime.py` | 14 | Event times from Elasticsearch (evtime.py): which records an event maps to, the stored first/last record times on (EVT-01, EVT-02, EVT-03) |
 | `tests/unit/test_feeds_cfg.py` | 12 | Configurable threat-intel feeds (extras.feed_list / apply_feed_config, integrations section 'feeds') and the (FEED-01, FEED-02, FEED-03, OCTI-02, OCTI-08, OCTI-09) |
 | `tests/unit/test_gpustat.py` | 2 | Unit tests for gpustat.py: GPU busy % per local model (AI pipeline monitoring > GPU use). (LLM-05) |
 | `tests/unit/test_host_baseline_asof.py` | 2 | hosts.as_of / first-seen minutes: a time range collected after the review job still reports the first-seen host (POS-21) |
+| `tests/unit/test_host_garbled.py` | 2 | Host telemetry: garbled host names (macOS agents report mojibake) are named from Fleet or dropped. (POS-21) |
 | `tests/unit/test_ids_verdicts.py` | 6 | Unit tests for the IDS events Verdict column: GET /api/verdicts (server.event_verdicts) and the tables that show it. (POS-22, POS-23) |
-| `tests/unit/test_ioc_pivot.py` | 10 | Unit tests for research -> indicator hunt: iocs.extract, es_context.hunt, corr_llm._ioc_pivot / researched artifacts. (WEB-09) (WEB-09) |
+| `tests/unit/test_ioc_pivot.py` | 13 | Unit tests for research -> indicator hunt: iocs.extract, es_context.hunt, corr_llm._ioc_pivot / researched artifacts. (WEB-09) (WEB-09) |
 | `tests/unit/test_issues.py` | 28 | Unit tests for dashboard/app/issues.py (per-snapshot Fix-list checks and cross-snapshot tracking). (CFG-05, ISS-01, ISS-02, OPS-05, OPS-06, RISK-03) |
 | `tests/unit/test_issues_k8s_cis.py` | 3 |  (KUBE-06, KUBE-10) |
 | `tests/unit/test_issues_race.py` | 2 | Regression: the Fix list (fixlist.sync / issues._eval) runs in request threads and background jobs at once; the (OPS-05) |
@@ -285,12 +292,13 @@ Every setting in `tests/settings_inventory.py` (kept in step with the code by `t
 | `tests/unit/test_kube_images.py` | 6 | Kubernetes multi-cluster filter, events into Open events, and container image updates/CVEs (k8s.py, kube_images.py). (KUBE-08, KUBE-09, KUBE-10) |
 | `tests/unit/test_lateral.py` | 35 | Unit tests for dashboard/app/lateral.py (admin-session levels, lateral graph edges, multi-period merge). (LAT-01, LAT-02, RISK-04) |
 | `tests/unit/test_lateral_page.py` | 35 | Unit tests for the Lateral movement page: lateral.build() gaps (naming, gateways, scans, allow/cleared flows, internet hosts), server.lateral_periods() and lateral.js page logic under node. (LAT-02, LAT-20, LAT-21, LAT-22, LAT-23, LAT-24, LAT-25, LAT-26, LAT-27, LAT-28, LAT-29, LAT-31, LAT-32, LAT-33, LAT-34, LAT-35, LAT-36, LAT-37, LAT-38, LAT-39, LAT-40, POS-11, POS-16) |
-| `tests/unit/test_llm_parsing.py` | 30 | Unit tests for the network-free parsing helpers of corr_llm.py and llm_providers.py. (COR-03, LLM-01) |
+| `tests/unit/test_llm_parsing.py` | 32 | Unit tests for the network-free parsing helpers of corr_llm.py and llm_providers.py. (COR-03, LLM-01) |
+| `tests/unit/test_login_lookups.py` | 4 | Unit tests for the standard "who is on this system?" look-ups run with every review of an event about an internal system. (LLM-13) (LLM-13) |
 | `tests/unit/test_mitre.py` | 13 | Unit tests for mitre.py: rule matching, technique lookup, alert tags and catalog validation. (MIT-01) |
 | `tests/unit/test_modelstatus.py` | 3 | Unit tests for dashboard/app/modelstatus.py: AI pipeline monitoring > Models (each model role, its source, up/down). (COR-05) |
 | `tests/unit/test_network_pages.py` | 28 | Unit tests for Network -> Network map (#/netmap, netmap.js) and Network -> Traffic map (#/traffic, app.js V.traffic + (NET-01, NET-02, NET-03, NET-04, NET-05, NET-06, NET-07, NET-08, NET-09, NET-10, NET-11, NET-12, NET-13, NET-14, NET-15, NET-16, NET-17, NET-18, NET-19, NET-20, NET-21, NET-22, NET-23, NET-25) |
 | `tests/unit/test_notes_consolidate.py` | 11 | Unit tests for dashboard/app/notes_consolidate.py: nightly merge of AI-written host notes (AI pipeline monitoring > Host note consolidation). (COR-05, STO-09, STO-11) |
-| `tests/unit/test_open_events.py` | 48 | Open events page backend (eventstore: upsert, vuln lifecycle, grouping, filters, check-offs, display merges, extras, (OE-01, OE-02, OE-03, OE-04, OE-05, OE-06, OE-07, OE-08, OE-09, OE-10, OE-11, OE-12, OE-13, OE-14, OE-15, OE-16, OE-19) |
+| `tests/unit/test_open_events.py` | 49 | Open events page backend (eventstore: upsert, vuln lifecycle, grouping, filters, check-offs, display merges, extras, (OE-01, OE-02, OE-03, OE-04, OE-05, OE-06, OE-07, OE-08, OE-09, OE-10, OE-11, OE-12, OE-13, OE-14, OE-15, OE-16, OE-19) |
 | `tests/unit/test_open_review_coverage.py` | 3 | Every open event gets an event reviewer label, a Pending review badge or a 'Not reviewed: <reason>' badge (EVW-08) |
 | `tests/unit/test_opencti.py` | 15 | Unit tests for the OpenCTI integration: integrations.py (opencti section) and opencti.py. (OCTI-01, OCTI-02, OCTI-03, OCTI-04, OCTI-05, OCTI-06, OCTI-07, OCTI-10) |
 | `tests/unit/test_owner_verdict_scope.py` | 10 | A person's Expected / Benign verdict with chosen artifacts (scope): kb.py stores and matches it, corr_llm.apply_owner weighs it (STO-14) |
@@ -318,8 +326,11 @@ Every setting in `tests/settings_inventory.py` (kept in step with the code by `t
 | `tests/unit/test_static_assets.py` | 15 | Static checks of dashboard/app/static: referenced assets exist and app.js fnv() matches correlate.fnv (no node needed). (CFG-06, COR-02, DASH-01, DASH-06) |
 | `tests/unit/test_store.py` | 67 | Unit tests for store.py: docs, cfg, acks, mutes, suppress rules, alerts, push, findings, registry, history, ops. (AC-06, DASH-05, OPS-04, RISK-04, SEC-06, STO-01, STO-02, STO-03, STO-04, STO-05, STO-06, STO-07) |
 | `tests/unit/test_stream.py` | 7 | Event stream (stream.py + streamchecks.py): Suricata / syslog / host alerts tailed every few seconds by arrival time, (EVW-09, EVW-10) |
+| `tests/unit/test_syn_flash.py` | 4 | Syn's distilled models: syn-correlation-flash as the decision model (OpenAI-compatible chat, one A/B token, p(yes) (LLM-06, LLM-07) |
 | `tests/unit/test_ti_trend.py` | 1 | Threat-intel trend endpoint: built one snapshot at a time (never all snapshots in memory). (DASH-07) |
+| `tests/unit/test_training_page.py` | 2 | /training: the model-training status page is admin-only. (AC-11) |
 | `tests/unit/test_unifi_cache.py` | 5 | Unit tests for the UniFi pre-warm cache (unifi.py): it lives in netmon.db (unifi_rows/unifi_streams + docs unifi/*), (SEC-06, STO-16) |
+| `tests/unit/test_verdict_ti_override.py` | 6 | A person's Expected / Benign verdict stops a recurring alert: whole-domain scope (dns:*.<domain>), a verdict that covers the (STO-18) |
 | `tests/unit/test_volume_spike.py` | 7 | volume-spike thresholds in the policy (Settings > Network policy > volume_spike): defaults equal the former hardcoded (VOL-01, VOL-02, VOL-03, VOL-04, VOL-05) |
 | `tests/unit/test_vulnhist.py` | 4 | vulnhist.py: daily vulnerability counts (Fix list, CIS, image CVEs) and the series the line charts read. (KUBE-13) |
 | `tests/unit/test_websearch_audit.py` | 2 |  (AUD-06) |

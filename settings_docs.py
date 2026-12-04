@@ -30,12 +30,12 @@ DOCS = {
                       "Replaces new_domain_classes / new_tls_classes (read until the first edit here, then migrated). Applies from the next job run.",
         "sensitive_ports": "Admin / remote-control / lateral-movement ports (SSH 22, SMB 445, RDP 3389, databases, Docker and Kubernetes APIs...). "
                            "A successful internal connection to one of these that is not covered by an allow rule is a segmentation violation, and its severity is HIGH. "
-                           "Add a port here to treat it as administrative; netmon also has a built-in list of admin ports that is always included.",
+                           "Add a port here to treat it as administrative; Syn also has a built-in list of admin ports that is always included.",
         "discovery_ports": "Ports used by normal network discovery and housekeeping (DNS 53, DHCP 67/68, NTP 123, NetBIOS 137/138, mDNS 5353, SSDP 1900, UPnP...). "
                            "Connections on these are treated as ordinary (LOW severity) and traffic from a device to its gateway (.1) on them is ignored. Add noisy discovery protocols to cut false positives.",
         "gateway_ports": "Ports clients are expected to use towards the gateway (the .1 address of a subnet): DNS, DHCP, NTP, the web UI, Tailscale/STUN. "
                          "Flows to a gateway on these ports are skipped by the segmentation check. Remove a port to start checking it.",
-        "scan_thresholds": "Flags an internal device as a scanner. Within the time range being analysed (24 h for the nightly analysis), netmon counts each internal source's FAILED connections to other internal hosts "
+        "scan_thresholds": "Flags an internal device as a scanner. Within the time range being analysed (24 h for the nightly analysis), Syn counts each internal source's FAILED connections to other internal hosts "
                            "(Zeek states S0 = no reply, REJ = refused, RSTOS0, SH, OTH). A source is reported as scanning when EITHER number is reached: "
                            "hosts = distinct destination IPs it failed to reach (a sweep across many machines), or ports = distinct destination ports it failed on (a port scan of few machines). "
                            "Defaults hosts 20, ports 40. Lower = more sensitive and more false positives (discovery apps such as Sonos/Cast/printers probe many hosts); raise it if known devices keep appearing. "
@@ -44,7 +44,7 @@ DOCS = {
         "spike_thresholds": "Sensitivity of the 'jump above normal' findings, one row each: dns_long_names (queries with names of 60+ characters), dns_volume (DNS queries per device), signature_spike (IDS rule hit counts), fan_out (distinct internet hosts contacted) and failed_conns (rejected / unanswered connections). "
                             "Columns: min = absolute floor (the value must reach it); times_normal = it must also exceed this multiple of the device's own normal; mad_factor = and exceed normal plus this many times its usual day-to-day variation; min_days = days of history required; severity = high, medium, low or off. "
                             "Lower the numbers for more findings, raise them for fewer. Applies at the next analysis run.",
-        "beacon": "How strict beacon (C2-style periodic connection) detection is. For each internal-to-internet pair (source, destination, port) netmon scores how regular the timing and sizes of its connections are (0 = random, 1 = clockwork) and how many hours of the range it covers. A pair is reported when it has at least min_conns connections, at least min_intervals gaps between them, a score of at least min_score, and activity in at least min_coverage of the hours (0.4 = 40 %). "
+        "beacon": "How strict beacon (C2-style periodic connection) detection is. For each internal-to-internet pair (source, destination, port) Syn scores how regular the timing and sizes of its connections are (0 = random, 1 = clockwork) and how many hours of the range it covers. A pair is reported when it has at least min_conns connections, at least min_intervals gaps between them, a score of at least min_score, and activity in at least min_coverage of the hours (0.4 = 40 %). "
                   "Lower min_score / min_coverage / min_conns = more sensitive (catches slower or sloppier beacons, more false positives from update checks and chat apps); raise them to see only strong, steady beacons. unlabelled_min_score = score at which a beacon to a bare IP (no DNS name or SNI) is reported even in the first days before a baseline exists. "
                   "ignore_ports = destination ports never examined (default 3478 and 19302, STUN/WebRTC, which are periodic by design). Domains in Known benign > beacon_domains and NTP (123) are excluded afterwards. Applies at the next analysis run."
                   " Device classes: 'classes' (a drop-down of device classes) limits the rule to devices of the ticked classes (none ticked = every device; 'unclassified' = devices with no class), and 'by_class' gives a class its own numbers (blank = the value above); ignore_ports always applies to every class. Auto-tune proposes values per class override too.",
@@ -80,7 +80,7 @@ DOCS = {
         "net_quiet_procs": "Programs whose connections to new destinations are not reported (browsers and updaters talk to constantly changing CDN addresses). Path prefixes. Shells, interpreters and temp-path binaries reaching the internet are still always reported.",
         "net_interpreter_ok": "Per host: interpreter programs (python, node...) whose internet web traffic is expected on that host, so 'interpreter opened an internet connection' is not raised. Format: host -> list of executable path prefixes. Empty = none expected.",
         "trusted_tool_paths": "Glob patterns for known tools installed in hidden directories (Hermes, LM Studio...). They skip the temp/hidden-path and interpreter-to-internet rules but are still covered by command-line, new-executable, hash-change and threat-feed rules.",
-        "trusted_script_dirs": "Glob patterns for working directories / script paths of your own automation. Network events from processes running there are dropped from host network analysis, so netmon's own collectors do not raise alerts.",
+        "trusted_script_dirs": "Glob patterns for working directories / script paths of your own automation. Network events from processes running there are dropped from host network analysis, so Syn's own collectors do not raise alerts.",
         "service_parents": "Regular expressions for executables of network or AI services (web servers, databases, inference APIs). If such a program starts a shell or downloader (see service_child_suspicious), that is Investigate: the main sign of an exploited service.",
         "service_child_suspicious": "One regular expression naming child programs that a service should never start: shells, curl/wget, netcat, socat, telnet, base64... Used with service_parents.",
         "package_managed_prefixes": "Directories whose contents are owned by the OS package manager (/usr/bin, /usr/sbin, /lib...). An executable outside them is 'unmanaged'; a changed file inside them without a package update is suspicious.",
@@ -105,13 +105,13 @@ DOCS = {
         "own_domains": "Domains you own (home.lan, example.com). Used to recognise your own names in DNS and certificates and by the push guard that blocks publishing them.",
         "internal_cidr": "Your whole internal address range (a CIDR such as a /16 or /8 private range). Used in Elasticsearch queries to select internal-to-internal traffic. It must contain every zone.",
         "internal_prefixes": "Address prefixes that count as internal (for example the first two octets plus a dot). Any IP starting with one is internal; others are internet. 'Discover from UniFi' fills them from your subnets. Wrong prefixes make internal traffic look external.",
-        "es_url": "Elasticsearch (Security Onion) URL that netmon queries, for example https://sensor.example.lan:9200. Credentials are set under More > Configuration.",
+        "es_url": "Elasticsearch (Security Onion) URL that Syn queries, for example https://sensor.example.lan:9200. Credentials are set under More > Configuration.",
         "sensor_ip": "IP of the Security Onion / network sensor. It sees all traffic, so it is treated as infrastructure and excluded from some detections.",
         "self_ip": "IP of the machine running netmon. Its own traffic (feeds, API calls) is expected and not reported.",
         "self_host": "Host name of the machine running netmon. Used to recognise its own events.",
         "gateway_name": "Display name of your router/firewall gateway.",
         "gateway_dns_ip": "The gateway's DNS address. DNS that bypasses it (clients using a public resolver directly) is flagged, and the fix text names this address.",
-        "unifi_console_ip": "LAN IP of the UniFi console. Netmon reaches UniFi through the cloud API; this is for display and pivot links.",
+        "unifi_console_ip": "LAN IP of the UniFi console. Syn reaches UniFi through the cloud API; this is for display and pivot links.",
         "home_wan": "Your home public IP. UniFi admin access from it, from internal addresses and from the VPN is expected; any other source is an alert.",
         "vpn_prefixes": "Address prefixes handed to VPN clients (for example '192.168.2.'). Admin access from them counts as expected.",
         "honeypot_ips": "IPs of decoy hosts. Any connection to one is suspicious because nothing legitimate uses it.",

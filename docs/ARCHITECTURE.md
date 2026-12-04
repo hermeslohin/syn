@@ -11,7 +11,7 @@ correlation and AI stages in depth see [CORRELATION.md](CORRELATION.md).
 These hold everywhere in the code and explain most of the layout below.
 
 - **Read-only toward the network.** Syn never changes UniFi, the firewall or any endpoint. Elasticsearch is
-  queried read-only; the one write is the append-only audit log (index `logs-netmon`).
+  queried read-only; the one write is the append-only audit log (index `logs-syn`).
 - **Deterministic first, AI last.** The watcher, the analysis, risk scoring and correlation proposals are plain code.
   Models only decide things the code has already narrowed down, and the expensive model (event research) runs only
   when a person asks for it.
@@ -56,7 +56,7 @@ decision model; the event reviewer's local URL may also be a LAN address. Every 
 
 | Component | Required? | Interface / requirement |
 |---|---|---|
-| **Elasticsearch** 8.x with network-security data (Security Onion 2.4 or any stack with Suricata, Zeek and Elastic Agent data streams) | yes | REST `_search` with a **read-only API key** (`read` + `view_index_metadata` on `logs-*`); a second key with `create_doc` + `read` on `logs-netmon` for the audit log |
+| **Elasticsearch** 8.x with network-security data (Security Onion 2.4 or any stack with Suricata, Zeek and Elastic Agent data streams) | yes | REST `_search` with a **read-only API key** (`read` + `view_index_metadata` on `logs-*`); a second key with `create_doc` + `read` on `logs-syn` for the audit log |
 | **Network sensor** (IDS + network metadata) | yes | Suricata EVE alerts and Zeek logs (conn, dns, tls, files...) shipped to Elasticsearch |
 | **Endpoint agent** | recommended | Elastic Agent (Elastic Defend, osquery) enrolled through Fleet, writing to the same Elasticsearch |
 | **Gateway telemetry** | optional | UniFi Site Manager API key (read-only); other gateways can be covered through their logs in Elasticsearch |
@@ -99,7 +99,7 @@ runs these background threads:
 | `eventstore-ingest` (same thread) | `runarchive.py` | folds each review run into `run_summary` (threat-intel counter row), the Fix-list tables (`fixlist.py`: `fix_run`, `fix_run_source`, `fix_run_device`, `fix_run_ipmac`, `fix_run_lookup`, `fix_item`; the Fix list is one SQL query over them) and `finding_seen`, then deletes the run's documents (`data/<stamp>*`) except the newest 8 and the 05 UTC daily runs of the auto-tune window. Review runs are pipeline input only; the browser never loads one |
 | `corr-llm` | `corr_llm.py`, `clef.py` | correlation review: decision model per proposed link, then one event reviewer call per settled correlated group (continuous) |
 | `webpush` | `pushsvc.py` | sends unpushed rows of the `alerts` table as Web Push (VAPID) |
-| `audit-writer` | `audit.py` | ships user actions and AI conversations to `logs-netmon`; spools locally while Elasticsearch is down |
+| `audit-writer` | `audit.py` | ships user actions and AI conversations to `logs-syn`; spools locally while Elasticsearch is down |
 | `notes-consolidate-timer` | `notes_consolidate.py` | nightly merge of duplicate analyst notes |
 | auto-close | `autoclose.py` | closes events the reviewer or researcher classed expected/benign, when those options are on |
 
@@ -132,7 +132,7 @@ from `netmon_mcp.py`, which open SQLite read-only. It has no terminal, file or m
   `/range`, `/section`, `/research-event`, `/esquery`, `/clef`, `/k8s` and `/health`. `/esquery` takes a structured request,
   not DSL; `es_context.py` builds and bounds the query (at most 600 per hour).
 - **Keys:** the Elasticsearch read key stays on the host. The audit log uses its own key that can only create and
-  read documents in `logs-netmon`. AI provider keys are added by an admin on the AI pipeline pages (shown masked); a
+  read documents in `logs-syn`. AI provider keys are added by an admin on the AI pipeline pages (shown masked); a
   Firecrawl cloud key is never sent to a self-hosted Firecrawl. Kubernetes tokens are read-only ServiceAccount tokens,
   stored write-only and used only on the host (`kube_api.py`, GET + SelfSubjectAccessReview).
 - **Systemd units** run with `UMask=0077` and `NoNewPrivileges=yes`.
@@ -193,7 +193,7 @@ job and event research.
 | `logs/` | repo root (git-ignored) | job logs, saved AI conversations (newest 60 per job) |
 | `k8s/*` documents | `netmon.db` `docs` table | CIS results per cluster, image baseline, image update / CVE scan results |
 | Trivy database | `~/netmon-trivy-cache` (host) | vulnerability database for image scans (~3 GB) |
-| `logs-netmon` | Security Onion Elasticsearch | audit log: user actions, AI conversations, review-job log |
+| `logs-syn` | Security Onion Elasticsearch | audit log: user actions, AI conversations, review-job log |
 
 `store.py` is the only code that opens `netmon.db` for writing; the Ask AI / MCP tools (`netmon_mcp.py`) open it
 read-only. Each dashboard module owns its own database (`chat.py`, `corr_llm.py`, `enrich.py`, `kb.py`).

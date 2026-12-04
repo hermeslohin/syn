@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""netmon scheduler: runs the pipeline's recurring jobs on the host (systemd user unit netmon-scheduler.service).
+"""Syn scheduler: runs the pipeline's recurring jobs on the host (systemd user unit netmon-scheduler.service).
 
   gpu            always running              gpustat.py: GPU busy % of the decision model / event reviewer (nvidia-smi pmon),
                  (restarted within 60 s)     one row a minute in netmon.db gpu_usage (exits hourly)
@@ -238,7 +238,7 @@ def main():
     if sys.argv[1:2] == ["status"]:
         print(json.dumps(status(), indent=1))
         return 0
-    print(f"netmon scheduler started (python {PY})", flush=True)
+    print(f"Syn scheduler started (python {PY})", flush=True)
     while True:
         try:
             reap()

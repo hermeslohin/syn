@@ -1,6 +1,6 @@
-"""Test isolation for netmon. Import this FIRST in every test module (before any netmon module).
+"""Test isolation for netmon. Import this FIRST in every test module (before any Syn module).
 
-Every netmon module reads its locations from the environment at import time, so this module points them at a
+Every Syn module reads its locations from the environment at import time, so this module points them at a
 throw-away directory before anything else is imported:
 
   STATE_DIR / NETMON_DB   -> <tmp>/state, <tmp>/state/netmon.db   (never the live dashboard/state DB)

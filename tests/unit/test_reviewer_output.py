@@ -86,7 +86,7 @@ class EventsProcessedTest(unittest.TestCase):
         state = {}
         self.assertEqual(reviewlog.job_runs(state), 1)
         d = self.sent[-1]
-        R = d["netmon"]["review"]
+        R = d["syn"]["review"]
         self.assertEqual((R["events_processed"], R["events_reviewed"], R["events_queued"]), (7, 3, 2))
         self.assertIn("7 events processed, 3 given a note, 2 queued", d["message"])
 

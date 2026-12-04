@@ -4,7 +4,7 @@
   hosts_ack.py list [hours]            open + investigated findings (default last 24h)
   hosts_ack.py ack <key> [note...]     mark investigated (muted in watcher, shown as checked in report/widget)
   hosts_ack.py unack <key>             reopen
-  hosts_ack.py widget [hours] [out]    write the desktop checklist widget HTML (default <netmon>/host_findings.html)
+  hosts_ack.py widget [hours] [out]    write the desktop checklist widget HTML (default <Syn>/host_findings.html)
 
 Acks live in the SQLite store (store.py, acks table, type "host") - shared with the dashboard.
 An ack expires after ACK_DAYS (host_policy.json "ack_days", default 14) so a recurring condition re-surfaces.

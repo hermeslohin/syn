@@ -28,7 +28,7 @@ DAYS = ["2026-01-01T1200Z", "2026-01-02T1200Z", "2026-01-03T1200Z", "2026-01-04T
 
 
 class Sandbox:
-    """A temp state dir + env for running netmon scripts as subprocesses."""
+    """A temp state dir + env for running Syn scripts as subprocesses."""
 
     def __init__(self, **extra):
         self.dir = tempfile.mkdtemp(prefix="netmon-pipe-", dir=_env.TMP)

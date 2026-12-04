@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Read-only Kubernetes API client for netmon (stdlib only).
+"""Read-only Kubernetes API client for Syn (stdlib only).
 
 Settings come from the dashboard integration "kubernetes" (integrations.kubernetes(): enabled, url, api_key = a
 ServiceAccount bearer token, ca_pem). The account is expected to be read-only (get/list/watch, no secrets,

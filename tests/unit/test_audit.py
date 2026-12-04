@@ -142,11 +142,11 @@ class TestEntries(_AuditBase):
         audit.action("alice", "ack.set", role="admin", ip="10.0.1.10", method="POST", path="/api/ack", status=200,
                      params={"key": "x", "note": "fine", "password": FAKE_KEY}, target="host-a", ua="UA/1.0")
         (d,) = self.queued()
-        self.assertEqual(d["event"]["dataset"], "netmon.audit")
+        self.assertEqual(d["event"]["dataset"], "syn.audit")
         self.assertEqual(d["event"]["action"], "ack.set")
         self.assertEqual(d["event"]["outcome"], "success")
         self.assertEqual(d["event"]["type"], ["change"])
-        self.assertEqual((d["event"]["kind"], d["event"]["module"]), ("event", "netmon"))
+        self.assertEqual((d["event"]["kind"], d["event"]["module"]), ("event", "syn"))
         self.assertTrue(d["event"]["id"])
         self.assertTrue(d["@timestamp"].endswith("Z"))
         self.assertEqual(d["user"], {"name": "alice", "roles": ["admin"]})
@@ -154,8 +154,8 @@ class TestEntries(_AuditBase):
         self.assertEqual(d["http"], {"request": {"method": "POST"}, "response": {"status_code": 200}})
         self.assertEqual(d["url"], {"path": "/api/ack"})
         self.assertEqual(d["user_agent"], {"original": "UA/1.0"})
-        self.assertEqual(d["netmon"]["params"], {"key": "[redacted]", "note": "fine", "password": "[redacted]"})
-        self.assertEqual(d["netmon"]["target"], "host-a")
+        self.assertEqual(d["syn"]["params"], {"key": "[redacted]", "note": "fine", "password": "[redacted]"})
+        self.assertEqual(d["syn"]["target"], "host-a")
         self.assertNotIn(FAKE_KEY, json.dumps(d))
 
     def test_failed_sign_in_entry(self):
@@ -182,7 +182,7 @@ class TestEntries(_AuditBase):
         audit.action(None, "page.view")
         (d,) = self.queued()
         self.assertEqual(d["user"], {"name": "-"})
-        for k in ("source", "http", "url", "netmon", "user_agent"):
+        for k in ("source", "http", "url", "syn", "user_agent"):
             self.assertNotIn(k, d)
 
     def test_long_fields_truncated(self):
@@ -192,7 +192,7 @@ class TestEntries(_AuditBase):
         (d,) = self.queued()
         self.assertEqual(len(d["user"]["name"]), 80)
         self.assertEqual(len(d["url"]["path"]), 300)
-        self.assertEqual(len(d["netmon"]["target"]), 1024)
+        self.assertEqual(len(d["syn"]["target"]), 1024)
         self.assertEqual(len(d["user_agent"]["original"]), 512)
 
     def test_llm_entry(self):
@@ -201,13 +201,13 @@ class TestEntries(_AuditBase):
         audit.llm("chat", "local", "model-x", user="alice", system="sys", prompt="q", response="a",
                   usage={"prompt_tokens": 12, "completion_tokens": 5}, seconds=1.5, error="boom", session="s1", tools=["t1"])
         (d,) = self.queued()
-        self.assertEqual(d["event"]["dataset"], "netmon.llm")
+        self.assertEqual(d["event"]["dataset"], "syn.llm")
         self.assertEqual(d["event"]["action"], "llm.chat")
         self.assertEqual(d["event"]["outcome"], "failure")
         self.assertEqual(d["event"]["duration"], 1_500_000_000)
         self.assertEqual(d["gen_ai"]["usage"], {"input_tokens": 12, "output_tokens": 5})
         self.assertEqual((d["gen_ai"]["prompt"], d["gen_ai"]["completion"]), ("q", "a"))
-        L = d["netmon"]["llm"]
+        L = d["syn"]["llm"]
         self.assertEqual((L["system_prompt"], L["session_id"], L["tools"], L["error"]), ("sys", "s1", ["t1"], "boom"))
         self.assertIn(" - boom", d["message"])
 
@@ -225,10 +225,10 @@ class TestEntries(_AuditBase):
         """Entries from the event reviewer are skipped when its sending is switched off; users are not.
         REQ: AUD-01"""
         with mock.patch.object(integrations, "audit_send", lambda who: who != "reviewer"):
-            audit.action("netmon (event reviewer)", "verdict")
-            audit.action("netmon (research job)", "put")
+            audit.action("Syn (event reviewer)", "verdict")
+            audit.action("Syn (research job)", "put")
             audit.action("alice", "x")
-        self.assertEqual([d["user"]["name"] for d in self.queued()], ["netmon (research job)", "alice"])
+        self.assertEqual([d["user"]["name"] for d in self.queued()], ["Syn (research job)", "alice"])
         self.assertEqual(audit.STATUS["skipped"], 1)
 
     def test_full_queue_spools_without_raising(self):
@@ -530,6 +530,32 @@ class TestReading(_AuditBase):
             with self.assertRaisesRegex(ValueError, "bad end"):
                 audit.search({"start": "2026-01-01T00:00Z", "end": "2026-01-02 00:00"})
 
+    def test_template_installed_before_first_write(self):
+        """The writer thread installs the index template before it sends anything, so a new daily index never gets
+        dynamic mappings. REQ: AUD-01"""
+        calls = []
+        with mock.patch.object(audit, "ensure_template", side_effect=lambda: calls.append("template")), \
+             mock.patch.object(audit, "_loop", side_effect=lambda: calls.append("loop")):
+            audit._template_then_loop()
+        self.assertEqual(calls, ["template", "loop"])
+
+    def test_search_shows_pre_rename_actors_as_syn(self):
+        """Entries written under the old background-actor names are shown, counted and filtered as Syn (...).
+        REQ: AUD-01"""
+        seen = {}
+
+        def fake(method, path, body=None):
+            seen["body"] = body
+            return {"hits": {"total": {"value": 1}, "hits": [{"_id": "x", "_source": {"user": {"name": "netmon (event reviewer)"}}}]},
+                    "aggregations": {"users": {"buckets": [{"key": "netmon (event reviewer)", "doc_count": 2},
+                                                           {"key": "Syn (event reviewer)", "doc_count": 3}]}}}
+        with mock.patch.object(audit, "_es", side_effect=fake):
+            r = audit.search({"user": "Syn (event reviewer)"})
+        self.assertEqual(r["rows"][0]["user"], "Syn (event reviewer)")
+        self.assertEqual(r["users"], [{"key": "Syn (event reviewer)", "n": 5}])
+        self.assertIn({"terms": {"user.name": ["Syn (event reviewer)", "netmon (event reviewer)"]}}, seen["body"]["query"]["bool"]["filter"])
+        self.assertEqual(audit.ACTORS.get(audit.disp_user("netmon (review job)")), "reviewer")
+
     def test_search_query_and_rows(self):
         """search() builds filters from kind/user/outcome, bounds the page, and maps hits to rows.
         REQ: AUD-01"""
@@ -538,14 +564,14 @@ class TestReading(_AuditBase):
         def fake_es(method, path, body=None, **kw):
             seen["body"] = body
             return {"hits": {"total": {"value": 1}, "hits": [{"_id": "abc", "_source": {
-                "@timestamp": "t", "event": {"dataset": "netmon.llm", "action": "llm.chat", "outcome": "success", "duration": 2_000_000_000},
+                "@timestamp": "t", "event": {"dataset": "syn.llm", "action": "llm.chat", "outcome": "success", "duration": 2_000_000_000},
                 "user": {"name": "alice", "roles": ["admin"]}, "gen_ai": {"request": {"model": "m"}, "system": "p"}}}]},
                 "aggregations": {"users": {"buckets": [{"key": "alice", "doc_count": 1}]}, "tin": {"value": 7}}}
 
         with mock.patch.object(audit, "_es", fake_es):
             r = audit.search({"kind": "llm", "user": "alice", "outcome": "success", "page": "999", "q": "hello"})
         flt = seen["body"]["query"]["bool"]["filter"]
-        self.assertIn({"term": {"event.dataset": "netmon.llm"}}, flt)
+        self.assertIn({"term": {"event.dataset": "syn.llm"}}, flt)
         self.assertIn({"term": {"user.name": "alice"}}, flt)
         self.assertIn({"range": {"@timestamp": {"gte": "now-24h"}}}, flt)
         self.assertEqual(r["page"], 190)

@@ -298,5 +298,29 @@ class ProviderHelpersTest(unittest.TestCase):
             LP._load_all = saved
 
 
+class DiverseCandidatesTest(unittest.TestCase):
+    """corr_llm.diverse(): the event reviewer's related events mix kinds instead of the top-N of one kind."""
+
+    E = {"a1": {"type": "alert", "label": "TI domain x.com seen 3"}, "a2": {"type": "alert", "label": "TI domain x.com seen 4"},
+         "a3": {"type": "alert", "label": "TI domain y.org"}, "a4": {"type": "alert", "label": "TI domain z.net"},
+         "h1": {"type": "host", "label": "new process"}, "i1": {"type": "ids", "label": "ET POLICY x"},
+         "t1": {"type": "ti", "label": "Listed domain x.com"}}
+
+    def test_round_robin_across_types_then_repeats(self):
+        """Types alternate best-first; a repeat of a condition (numbers folded) comes after every distinct one.
+        REQ: COR-03
+        """
+        got = corr_llm.diverse(["a1", "a2", "a3", "a4", "t1", "h1", "i1"], self.E, 7)
+        self.assertEqual(got, ["a1", "t1", "h1", "i1", "a3", "a4", "a2"])
+
+    def test_cap(self):
+        """At most cap ids; one of each type first.
+        REQ: COR-03
+        """
+        self.assertEqual(corr_llm.diverse(["a1", "a2", "a3", "t1", "h1"], self.E, 3), ["a1", "t1", "h1"])
+        self.assertEqual(corr_llm.diverse([], self.E, 5), [])
+
+
 if __name__ == "__main__":
     unittest.main()
+

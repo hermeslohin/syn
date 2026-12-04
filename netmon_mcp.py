@@ -1,9 +1,9 @@
 #!/usr/bin/python3
-"""Read-only netmon data tools for the dashboard chat (dashboard/app/chat.py imports TOOLS) - also usable as a
+"""Read-only Syn data tools for the dashboard chat (dashboard/app/chat.py imports TOOLS) - also usable as a
 minimal MCP server over stdio (stdlib only) by any MCP-capable AI client: `python3 netmon_mcp.py`.
 
 Exposes the latest snapshot/analysis, recent watcher alerts, notes and the device registry as query tools.
-It opens SQLite with mode=ro and only ever reads files, so the assistant can look at netmon data but cannot change
+It opens SQLite with mode=ro and only ever reads files, so the assistant can look at Syn data but cannot change
 anything.
 """
 import json, os, re, sqlite3, sys
@@ -60,7 +60,7 @@ def _cap(obj):
 def overview(_):
     stamp, s, a, t = _latest()
     if not stamp:
-        return "No netmon snapshots yet."
+        return "No Syn snapshots yet."
     sev = {}
     for f in a.get("findings", []):
         sev[f.get("severity")] = sev.get(f.get("severity"), 0) + 1
@@ -216,12 +216,12 @@ def ids_alerts(args):
 
 
 TOOLS = {
-    "netmon_overview": (overview, "Latest nightly netmon status: finding counts, baseline status, device and endpoint counts. Start here.", {}),
+    "netmon_overview": (overview, "Latest nightly Syn status: finding counts, baseline status, device and endpoint counts. Start here.", {}),
     "netmon_findings": (findings, "Automated network findings from the latest analysis, optionally filtered.",
                         {"severity": {"type": "string", "description": "high, medium or low"},
                          "device": {"type": "string", "description": "IP or name substring"},
                          "limit": {"type": "integer", "description": "max rows (default 40)"}}),
-    "netmon_device": (device, "Everything netmon knows about one device: traffic, destinations, services, findings.",
+    "netmon_device": (device, "Everything Syn knows about one device: traffic, destinations, services, findings.",
                       {"query": {"type": "string", "description": "IP, MAC or device name (substring ok)"}}),
     "netmon_devices": (devices, "List devices seen in the last snapshot (IP, name, known/unknown, traffic), biggest first.",
                        {"filter": {"type": "string", "description": "optional substring filter"}}),

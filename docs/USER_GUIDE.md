@@ -1,6 +1,6 @@
 # Syn user guide
 
-Syn (formerly netmon) is the network defender dashboard. Internal names (the `~/netmon` folder, `netmon-*` services and container, `netmon.db`, the `logs-netmon` index) keep the old name.
+Syn is the network defender dashboard.
 
 This guide covers everyday use of the Syn dashboard: what each page shows, how to work through alarms and findings, how notifications work, and how to use the AI features. For installation see [SETUP.md](SETUP.md). For how events are linked to each other, see [CORRELATION.md](CORRELATION.md). For who can see and change what, see [ACCESS_CONTROL.md](ACCESS_CONTROL.md). For the record of user actions and AI conversations, see [AUDIT_LOG.md](AUDIT_LOG.md). For step-by-step investigation workflows (troubleshooting, DNS tunnelling, lateral movement, insider threat and more), see [PLAYBOOKS.md](PLAYBOOKS.md).
 
@@ -250,7 +250,7 @@ The network is split into zones (for example main, IoT, servers, guest). The **n
 
 Events that share a host, an IP address, a domain or an account, happen close together, or map to the same ATT&CK technique are proposed as *related* by a script. The decision model (an AI model) confirms or rejects each link. For each confirmed link the event reviewer (another AI model) lists the **correlated artifacts** (files, processes, users, IP addresses and DNS queries that tie the two events together), with a one-line relation and a decision: *benign*, *expected* or *suspicious*. Each artifact carries a flare showing which AI model wrote it. Click the Related count on an event to read them.
 
-The popup also lists artifacts for each related event before any review has happened. They are read from the event itself: the users, processes, files and DNS names it names, plus its host IP and destination IP, each marked *info* until the event reviewer decides. When the event reviewer or event research searched Elasticsearch for an event, each search is kept as a **🔭 query** artifact with its hit count and the model's flare; click it to open the same search in Kibana Discover (searches with aggregations or complex clauses open an approximation, marked ≈). Each related event also shows when it happened. When **Classify events** is on (AI pipeline configuration → Review limits), an event whose correlations have all been reviewed gets a **🏷 suspicious / benign / expected** flair next to its notes button; click it for the reason. Each artifact has a 📝 button: add your own notes on that file, process, user, IP or DNS name. The event reviewer reads them in later reviews (together with the research notes on the events and the AI-written host notes; it bases its *benign* and *expected* artifact decisions on these notes and names the note it relied on), and they also appear on the Notes page. Links confirmed before this feature get artifacts only when they are reviewed again.
+The popup also lists artifacts for each related event before any review has happened. They are read from the event itself: the users, processes, files and DNS names it names, plus its host IP and destination IP, each marked *info* until the event reviewer decides. When the event reviewer or event research searched Elasticsearch for an event, each search is kept as a **🔭 query** artifact with its hit count and the model's flare; click it to open the same search in Kibana Discover (searches with aggregations or complex clauses open an approximation, marked ≈). Each related event also shows when it happened. When **Classify events** is on (AI pipeline configuration → Review limits), an event whose correlations have all been reviewed gets a **🏷 suspicious / benign / expected** flair next to its notes button; click it for the reason. Each artifact has a 📝 button: add your own notes on that file, process, user, IP or DNS name. The event reviewer reads them in later reviews (together with the research notes on the events and the AI-written host notes; it bases its *benign* and *expected* artifact decisions on these notes and names the note it relied on), and they also appear on the host's page. Links confirmed before this feature get artifacts only when they are reviewed again.
 
 The **Related** column shows how many links an event has. Click it to see them, each with the decision model's verdict and the correlated artifacts, then click any one to jump to it. Details: [CORRELATION.md](CORRELATION.md).
 
@@ -305,7 +305,7 @@ anything was seen.
 
 **Each indicator also gets an artifact note.** Syn files a note on the domain, IP or hash saying it is **malicious**
 (attacker infrastructure named in a threat report), whether it was seen on your network, and a **link to every
-article that named it**. Tap 📝 on the artifact to read it; it is also on **Devices → Notes**. A later report naming
+article that named it**. Tap 📝 on the artifact to read it; domain and IP notes are also on **Network → DNS, TLS and IPs**. A later report naming
 the same indicator adds its link to the same note. The AI reads these notes on every later event that shows the
 indicator, so if a device contacts it next month the verdict starts from the report. If a note is wrong, **reject**
 it (admins and defenders): the AI never changes a note a person approved or rejected. Only real threat reports are
@@ -334,9 +334,9 @@ Notes are what Syn knows about your network. The AI reads them before it judges 
 
 | Note | Written by | Where you see it |
 |---|---|---|
-| **Host notes** (a device, endpoint or account) | The event reviewer and event research (✨ AI), and people (👤) | Device and endpoint pages, **Devices → Notes** |
+| **Host notes** (a device, endpoint or account) | The event reviewer and event research (✨ AI), and people (👤) | Each device and endpoint page (Devices → Hosts → click a host) |
 | **Internet notes** (an external IP or range, a domain or subdomain, or a TLS certificate) | The same, keyed by IP, by domain or by certificate fingerprint | **Network → DNS, TLS and IPs** |
-| **Event notes** (one event) | People, with the 📝 button beside an event's Related count | The 📝 popover, **Devices → Notes**; and grouped by signature on **Security → Event notes** |
+| **Event notes** (one event) | People, with the 📝 button beside an event's Related count | The 📝 popover, and grouped by signature on **Security → Event notes** |
 
 **Accepting and rejecting host and Internet notes** (admins and network defenders)
 
@@ -366,7 +366,7 @@ Notes and ✅/🟢/⚠️ verdicts written by admins and defenders apply at once
 | **Approve** | The AI reads it as guidance from then on. If the note carries a verdict, the verdict now applies too (Expected/Benign move the event to Checked). |
 | **Reject** | Kept, but never given to any AI. |
 
-Pending notes are listed under **Event notes awaiting approval** on **Devices → Notes**, and have Approve / Reject buttons in the event's 📝 popover.
+Pending notes are counted under **Awaiting approval** on **Security → Event notes**, with Approve / Reject on each note there and in the event's 📝 popover.
 
 **Limits and housekeeping**
 
@@ -374,7 +374,7 @@ Pending notes are listed under **Event notes awaiting approval** on **Devices �
 - Unused notes expire. Every host, internet, DNS and pod note carries the date it was created and the date it was last used, and shows a ⌛ badge with the days it has left (hover for the dates). A note counts as used when an AI job reads it for an event or host it involves (event reviewer, event research, review job), or when someone edits, accepts or rejects it; each use restarts its clock. Opening a page or listing notes does not. A note unused for the set number of days (30 by default) is deleted (checked hourly). Admins change the days with **Note expiry** on the AI pipeline pages; 0 turns expiry off. Notes that existed before expiry was added got a full period from the day it was switched on.
 - Nightly **host note consolidation** (AI pipeline configuration) merges overlapping, unreviewed AI notes. Notes written by people, accepted and rejected notes, and correlation profiles are never changed by it.
 - Every add, delete, accept, reject and approve is logged with the user's name in the **Audit log**.
-- The Notes page and the DNS, TLS and IPs notes tables count the accepted (✓) and rejected (✕) notes per device, IP or domain.
+- The host pages and the DNS, TLS and IPs notes tables count the accepted (✓) and rejected (✕) notes per device, IP or domain.
 
 See [ACCESS_CONTROL.md](ACCESS_CONTROL.md) for exactly which role may do what.
 
@@ -540,7 +540,7 @@ The accounts seen in your logs (endpoint logins, failed attempts, sudo, admin se
 - **Tiles:** accounts, accounts with logins, privileged accounts (root or sudo), accounts with mostly failed attempts, and the number of reports looked at. Click a tile to filter the table; a chip above the table shows the filter and ✕ clears it.
 - **Accounts table:** flags (for example *privileged*, *mostly failures*, *new*), successful and failed counts, hosts, sources, methods, an hour-of-day activity strip (UTC), how many reports the account appeared in, and its general pattern. Click an account for its page.
 - **Account page:** the same tiles (successful, failed, sudo, hosts, sources, each filtering the *Where and how* table), the pattern and active hours, which host it is used on, from where and by which method or command, and the events in the latest report that name it.
-- The correlation also writes these profiles as notes: a per-host account profile and frequent-IP profiles. They appear on the **Notes** page and are read by the event reviewer.
+- The correlation also writes these profiles as notes: a per-host account profile and frequent-IP profiles. They appear on the host's page and are read by the event reviewer.
 
 ### Network → DNS, TLS and IPs
 
@@ -564,7 +564,11 @@ One page for DNS, TLS and what is known about the outside world (it replaces *DN
 | **✕ Reject** | The note is kept (shown struck through) but is never sent to the event reviewer, event research, Ask AI or the notes tool. The AI cannot change it or re-create it. |
 | **↺** | Back to not reviewed (the default: sent to the AI as an unverified AI note, or as a person's note if a person wrote it). |
 
-The tables show how many notes of each domain or IP are accepted (✓) or rejected (✕). Editing a note by hand clears its review status. Event research also writes notes for other artifacts (processes, files, accounts, ports) when it has something durable to say; they appear on the Notes page and as chips on the notes they belong to.
+The tables show how many notes of each domain or IP are accepted (✓) or rejected (✕), and an **Expires** countdown
+(⌛ *N d left*, amber at 7 days or less, red at 3 or less): an unused note is deleted after the days set in AI pipeline
+configuration → Note expiry, and every use restarts its clock (an AI reading it for an event or host, or a person editing
+or accepting it). An IP, domain or certificate with several notes stays listed while any of them is in use, so its row
+counts down to its last note's expiry; each note shows its own countdown on the detail page. Editing a note by hand clears its review status. Event research also writes notes for other artifacts (processes, files, accounts, ports) when it has something durable to say; they appear on the host's page and as chips on the notes they belong to.
 
 ---
 
@@ -666,10 +670,6 @@ Click any item to see its details on the right:
 
 From a pod or container, **Logs, security hits and alerts** opens its pod page with logs from Security Onion. The map never reads secrets, ConfigMaps or logs from the cluster.
 
-### Devices → Notes
-
-The notes knowledge base. (Notes about external IPs, DNS names and TLS certificates are on **Network → DNS, TLS and IPs**, above.) **Event notes awaiting approval** lists notes written by User-role accounts, with Approve and Reject (the AI never reads a note until it is approved). **Host notes** are what the AI and people have written about each device (role, what is normal, decisions), by category. The event reviewer also writes **expected behavior** host notes (category *behavior*) when it is confident that a related link is normal, for example a scheduled backup between two hosts. **Event notes** are notes on single events. AI runs read these notes before judging a device or an event; notes written by people count as authoritative. Host notes also appear on the device and endpoint pages.
-
 ### More → Ask AI
 
 The AI assistant (see [Ask AI](#ask-ai)).
@@ -736,19 +736,19 @@ Network policy, endpoint policy, the known-benign list and your site values, edi
 Admins only. A record of who did what in the dashboard and of every conversation between the dashboard and an AI model.
 
 - **User actions**: sign-ins (failed ones too), sign-outs, page views, check-offs, notes, chat messages, AI verdicts, settings and user changes, report downloads and every refused request. Each entry has the user, role, time, source IP, browser and the result (HTTP status).
-- **AI conversations**: Ask AI chats, the event reviewer and the review job's input and results. Each entry has the instructions (system prompt), the exact prompt the dashboard sent, the model's answer, provider and model, tokens and time. Background jobs show as user `netmon (…)`.
+- **AI conversations**: Ask AI chats, the event reviewer and the review job's input and results. Each entry has the instructions (system prompt), the exact prompt the dashboard sent, the model's answer, provider and model, tokens and time. Background jobs show as user `Syn (…)`.
 - Passwords, keys and tokens are replaced by `[redacted]` before anything is stored.
 
 Filter by type, time range (a quick range, or **From** / **To** dates and times), user, action, outcome or model, or search the text (this searches prompts and answers too). Click an entry to see all its details. Filters are kept in the address, so you can bookmark a view.
 
-The entries are stored in Elasticsearch on Security Onion, in the index `logs-netmon` (also searchable in Kibana). The **Audit log storage** box shows whether the dashboard can write there. The dashboard needs its own API key with only `create_doc` and `read` on `logs-netmon`, so it can add and read entries but never change or delete them. If Elasticsearch is unreachable or no key is set yet, entries wait on the dashboard (`state/audit_spool.jsonl`, up to 50 MB) and are sent automatically later.
+The entries are stored in Elasticsearch on Security Onion, in the index `logs-syn` (also searchable in Kibana). The **Audit log storage** box shows whether the dashboard can write there. The dashboard needs its own API key with only `create_doc` and `read` on `logs-syn`, so it can add and read entries but never change or delete them. If Elasticsearch is unreachable or no key is set yet, entries wait on the dashboard (`state/audit_spool.jsonl`, up to 50 MB) and are sent automatically later.
 
 To create the key, in Kibana → Dev Tools:
 
 ```
 POST /_security/api_key
-{"name": "netmon-audit",
- "role_descriptors": {"netmon_audit": {"indices": [{"names": ["logs-netmon"], "privileges": ["create_doc", "read", "view_index_metadata"]}]}}}
+{"name": "syn-audit",
+ "role_descriptors": {"syn_audit": {"indices": [{"names": ["logs-syn"], "privileges": ["create_doc", "read", "view_index_metadata"]}]}}}
 ```
 
 Paste the `encoded` value into **Change the audit key or index**, press **Test**, then **Save**.
@@ -808,7 +808,7 @@ Everyone who can see the pages sees the configuration page; only admins can chan
 | **Review limits** (admins and network defenders) | Limits what is sent to the event reviewer, with no model call for what is held back. **Classify events** (switch, only used with the decision model off; with it on, the event reviewer labels every event anyway): once every correlation of an event has been reviewed, the event reviewer also decides whether the event is *suspicious*, *benign* or *expected* and adds that flair to the event (up to 20 events per round, re-done when its links change). **Time window for the event reviewer** (minutes between correlated events, 0 = no limit; this one setting replaces any separate before/after windows) only correlates events that are within that many minutes before or after each other; links further apart are never sent to the model (events without a time, such as open vulnerabilities, always count). **Max links per event** (0-200, 0 = no cap) keeps the best-scoring links per event. **Event types** is a matrix with a review/skip cell per pair of types (e.g. alert-vuln) and its link count; click a cell to flip it, and click or hover the **i** next to a type for what it is. Types are split by severity, and segmentation (cross-zone traffic) appears as three types by port class: high, medium and low. **Discard old verdicts** (0-3650 days, 0 = keep) deletes verdicts whose pair has not been a candidate for that long; verdicts set by a person are kept. Admins and network defenders change these limits, every change is logged with the user, and links that already have a verdict are kept. **Reviews / min** and **Awaiting review** at the top show the event reviewer's speed and queue. |
 | **Clearing queues** (admins) | **Clear event queue** and **Clear review queue** under the top numbers empty what is waiting, after a warning you must confirm. Cleared events do not come back to the queue even if they recur under the same ID (Send to research still works on them); cleared links are marked "not related" without asking the model. Existing notes and verdicts are kept. **Queue (no note yet)** (admins) and **Awaiting review** (admins and defenders) open a list of what is waiting when clicked. |
 | **Send to research** (everyone who sees the event) | Open the 📝 next to any event: below the notes, **🔬 Send to research** researches the event **right away** if the AI has not researched it yet, without waiting for the queue; the review job never researches events, so this is the only way a new event gets a note. The host starts `research.py` for that event (about 1-3 minutes, roughly $0.10 with a cloud model) and the note appears when it finishes. Until then the popover shows "Research started"; if another research is running the click waits and starts as soon as it ends. It ignores queue clears and Never-send rules. Users can do this only for their own devices' events; it is logged with the user's name and counts toward the daily $ cap. At most 200 requests wait at once. |
-| **Event verdict** (📝 on any event, every page) | **⚠️ Suspicious** saves your call at once. **✅ Expected** and **🟢 Benign** only select the verdict: type why in the box, tick under **Applies to** what it covers (💻 the device, 🧭 the kind of finding such as *port-spike*, 🛡️ the IDS signature, and the event's IPs, DNS names, processes / files, accounts and ports), then press **Save**. Any event that shows *all* ticked artifacts, on any device and from any detector, gets your verdict too; tick the device IP as well to keep it to that device, or tick nothing for this event only. Your verdict outweighs the event reviewer's label: it counts as 95 % confidence when the ticked artifacts match and 90 % on the event itself, and replaces the reviewer's label unless the reviewer is at least that confident. A *suspicious* label on an event with threat-intel hits is never turned into expected or benign. The event is reviewed again on the next review pass; its classification shows **👤 <verdict> verdict applied · the event reviewer said X (NN %)**, or why it was not applied (*threat intel* or *event reviewer confident*). The Alerts **Verdict** column shows your verdict first, then the event reviewer's. The AI treats it as authoritative. Expected/Benign move the event (and later repeats of it) to Checked right away; Suspicious brings it back to the findings and auto-close leaves it alone. The latest verdict shows under the buttons and as a badge on the note and on the Notes page. A User account's verdict needs a defender or admin to approve it first. |
+| **Event verdict** (📝 on any event, every page) | **⚠️ Suspicious** saves your call at once. **✅ Expected** and **🟢 Benign** only select the verdict: type why in the box, tick under **Applies to** what it covers (💻 the device, 🧭 the kind of finding such as *port-spike*, 🛡️ the IDS signature, and the event's IPs, DNS names, processes / files, accounts and ports), then press **Save**. Any event that shows *all* ticked artifacts, on any device and from any detector, gets your verdict too; tick the device IP as well to keep it to that device, or tick nothing for this event only. Your verdict outweighs the event reviewer's label: it counts as 95 % confidence when the ticked artifacts match and 90 % on the event itself, and replaces the reviewer's label unless the reviewer is at least that confident. Under **Or a whole domain** you can tick `*.cdn.example.com` to cover the name and every name under it (random-prefix variants such as `a123.cdn.example.com`); a bare suffix such as `*.com` is never offered. A *suspicious* label on an event with threat-intel hits (listed domain or file hash) is turned into expected or benign only when your verdict covers the listed indicator: written on that event, or with the listed domain (or its whole domain) ticked. If the intel grows afterwards (a new feed lists it, or its score rises) the verdict is held again and the event comes back. **Verdict counts for** sets an expiry (until removed, 7, 30, 90 or 365 days; 30 days is preselected when the event has threat intel); after it the AI and auto-close ignore the verdict, the note shows *expired*, and you renew it by editing it on **Security → Event notes**. Saving such a verdict also marks the AI's notes that call those domains malicious (threat-report indicators, suspicious reviewer notes) as rejected, so the AI stops reading them, and no new indicator note is written for a cleared domain. The event is reviewed again on the next review pass; its classification shows **👤 <verdict> verdict applied · the event reviewer said X (NN %)**, or why it was not applied (*threat intel* or *event reviewer confident*). The Alerts **Verdict** column shows your verdict first, then the event reviewer's. The AI treats it as authoritative. Expected/Benign move the event (and later repeats of it) to Checked right away; Suspicious brings it back to the findings and auto-close leaves it alone. The latest verdict shows under the buttons and as a badge on the note and on **Security → Event notes**. A User account's verdict needs a defender or admin to approve it first. |
 | **Checked events** | Checked-off events are still reviewed (and can be sent to research). If the event reviewer classifies one as suspicious, it is reopened into the findings. |
 | **Suppress (🚫)** | Next to the check-off box of an event is a 🚫 button (admin / defender). It suppresses the finding instead of checking it off: pick or edit the signature name and, optionally, one artifact from the event or its correlated events (🌐 IP, 🔗 domain, 👤 user, ⚙️ process, 📄 file, 🔌 port). Matching findings (including gateway events) are hidden and matching alerts stop appearing, the rule is listed under **Settings → Configuration → Suppress rules**, where it can be removed to bring everything back. Suppressed events are still correlated and reviewed, but the event reviewer never un-suppresses them. When you suppress from a card, every other event in the same card that matches the signature (and the artifact, if you picked one) is suppressed too. |
 | **Event research limits** (admins) | Caps for event research (Send to research): **$ per research** (default 5), **$ per day** (UTC, default 20), **tokens per research** (input + output, works without prices), **research batches** per run (8 events each, default 10), **searches per event** (web searches allowed per researched event, default 3, 0 = no limit) and a **Web access** switch (off by default: no web search and no sources). A research run stops when it passes a cap, and Send to research is refused once the day's cap is reached. 0 = no limit. The $ caps need prices on the model's provider. The event reviewer, comparisons and Ask AI have their own limits (calls per hour, chat limits). |
@@ -909,6 +909,8 @@ The latest review job run failed. The error is shown in the box. The next schedu
 ---
 
 ## 11. Glossary
+
+The short list below covers this guide; the full list of Syn's terms is in [GLOSSARY.md](GLOSSARY.md).
 
 | Term | Meaning |
 |---|---|

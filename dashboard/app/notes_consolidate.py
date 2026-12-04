@@ -363,7 +363,7 @@ def _retry(target, subject, label, by_id, items, dry, log):
         user = (_prompt(subject, label, notes, []) + "\n\nMerge these notes into ONE note. Your previous merge left out these identifiers; "
                 "the merged text MUST contain each of them exactly: " + ", ".join(it["missing"][:40]))
         try:
-            txt, _, _ = corr_llm._complete(target, SYSTEM, user, 4000, purpose="notes-consolidation", actor="netmon (note consolidation)",
+            txt, _, _ = corr_llm._complete(target, SYSTEM, user, 4000, purpose="notes-consolidation", actor="Syn (note consolidation)",
                                            schemas=(SCHEMA, SCHEMA), fmts=(FMT, FMT))
             groups = [g for g in _validate(notes, (corr_llm._json(txt) or {}).get("notes")) if sorted(g["from"]) == sorted(it["from"])][:1]
         except Exception as e:  # noqa: BLE001
@@ -402,7 +402,7 @@ def consolidate_subject(subject, target, dry=False, log=None):
         for ch in chunks:
             try:
                 txt, usage, secs = corr_llm._complete(target, SYSTEM, _prompt(subject, label, ch, fixed), 8000, purpose="notes-consolidation",
-                                                      actor="netmon (note consolidation)", schemas=(SCHEMA, SCHEMA), fmts=(FMT, FMT))
+                                                      actor="Syn (note consolidation)", schemas=(SCHEMA, SCHEMA), fmts=(FMT, FMT))
                 groups = _validate(ch, (corr_llm._json(txt) or {}).get("notes"))
             except Exception as e:  # noqa: BLE001 - one bad answer must not stop the run
                 res["failed"] += 1

@@ -1,6 +1,6 @@
 // Devices > Kubernetes: security monitoring of the Kubernetes cluster from Security Onion data only (container logs,
 // Kubernetes events, API server metrics, pod inventory, SO alerts on node/pod IPs). /api/k8s and /api/k8s/pod go
-// through the host broker (k8s.py); netmon never talks to the cluster itself.
+// through the host broker (k8s.py); Syn never talks to the cluster itself.
 // #/k8s            overview (window select, findings, coverage, signals, API server, events, alerts, pods, images, nodes)
 // #/k8spod/<ns>/<pod>?text=&container=&stream=   pivot into one pod: its logs, security hits, events, alerts, Kibana
 // #/k8spod/<ns>/<name>?owner=<kind>              every pod one Deployment / StatefulSet / DaemonSet / CronJob / Job creates (pod notes live there)
@@ -126,7 +126,7 @@ async function k8sImagesCard(cluster, run) {
   const c = k8sBox("Container images: updates and CVEs", cluster ? `<div style="margin:-4px 0 6px"><span class="badge">cluster ${esc(cluster)}</span></div>` : "",
     kpis([["Images", rows.length], ["Update available", upd.length, upd.length ? "warn" : "good"], ["Critical CVEs fixed by updating", fixC, fixC ? "bad" : "good"], ["High CVEs fixed by updating", fixH, fixH ? "warn" : "good"],
       ["Critical CVEs running", rows.reduce((s, r) => s + r._crit, 0), rows.some((r) => r._crit) ? "bad" : "good"]]),
-    `<div class="muted small">Every image running in ${cluster ? "this cluster" : "the clusters"}, read through the read-only Kubernetes API. For each one netmon looks in its registry for a newer tag of the same form, and scans the running image and the newest tag with Trivy: "Fixed by updating" are CVEs in the running image that the newest tag no longer has. Scanned daily at 04:00 UTC${I.generated ? ` · last scan ${esc(ft(I.generated))} (${esc(I.seconds)} s)` : " · not scanned yet"}${I.running ? ' · <b>scan running…</b>' : ""} · <button class="k8sImgRun" ${I.running ? "disabled" : ""}>Scan now</button>
+    `<div class="muted small">Every image running in ${cluster ? "this cluster" : "the clusters"}, read through the read-only Kubernetes API. For each one Syn looks in its registry for a newer tag of the same form, and scans the running image and the newest tag with Trivy: "Fixed by updating" are CVEs in the running image that the newest tag no longer has. Scanned daily at 04:00 UTC${I.generated ? ` · last scan ${esc(ft(I.generated))} (${esc(I.seconds)} s)` : " · not scanned yet"}${I.running ? ' · <b>scan running…</b>' : ""} · <button class="k8sImgRun" ${I.running ? "disabled" : ""}>Scan now</button>
     · Click an image for its CVE list. Critical CVEs fixed by an update become findings (k8s-imgcve).</div>`
     + (I.error ? `<pre>${esc(I.error)}</pre>` : "") + (Object.keys(I.errors || {}).length ? `<div class="sev-medium small">${esc(Object.entries(I.errors).map(([k, v]) => k + ": " + v).join("; "))}</div>` : ""),
     t || `<div class="muted">${I.generated ? "No images in this cluster." : "No scan yet. Click Scan now (a first scan of every image takes several minutes)."}</div>`, detail);
@@ -151,7 +151,7 @@ async function k8sImageDetail(box, r) {
 V.k8s = async (el) => {
   const W = k8sWindow();
   el.innerHTML = `<h1>Kubernetes</h1><div class="sub">Security monitoring of the Kubernetes cluster from <b>Security Onion</b> data only: container logs, Kubernetes events,
-    API server metrics and pod inventory shipped by the Elastic Agent Kubernetes integration, plus Security Onion alerts on node and pod IPs. netmon never connects to the cluster.
+    API server metrics and pod inventory shipped by the Elastic Agent Kubernetes integration, plus Security Onion alerts on node and pod IPs. Syn never connects to the cluster.
     Click a pod to see its logs and security events.</div>
     <div class="tbltools"><label class="muted">Window</label>${W.fixed ? `<span>${esc(ft(S.range.start))} – ${esc(ft(S.range.end))} (time picker)</span>`
       : `<select id="k8sWin">${K8S_WINS.map(([v, l]) => `<option value="${v}" ${K8S.win === v ? "selected" : ""}>last ${l}</option>`).join("")}</select>`}
@@ -254,7 +254,7 @@ V.k8spod = async (el, arg) => {
   el.insertAdjacentHTML("beforeend", kpis([["Node", D.node ? hostLink(D.node) : "—"], ["Pod IP", D.ip ? ipLink(D.ip, false) : "—"], ["Containers", (D.containers || []).length],
     ["Matching log lines", fn(D.total)], ["Security hits", fn(live.reduce((s, x) => s + x.count, 0)), live.length ? "warn" : "good"],
     ["Warning events", (D.events || []).length, (D.events || []).length ? "warn" : ""], ["SO alerts", (D.alerts || []).reduce((s, a) => s + a.count, 0), (D.alerts || []).length ? "bad" : "good"]]));
-  // pivots: Kibana for the raw documents, netmon pages for the pod IP / node
+  // pivots: Kibana for the raw documents, Syn pages for the pod IP / node
   const podK = `kubernetes.namespace:${k8sQ(ns)} and kubernetes.pod.name:${ownK && ownK !== "pod" && /^[a-z0-9.-]+$/.test(pod) ? pod + "-*" : k8sQ(pod)}`;
   const piv = [k8sKb(podK, m, W.end, ownL ? `All logs of its pods` : "All logs of this pod"), k8sKb(podK + " and stream:\"stderr\"", m, W.end, "stderr only"),
     D.ip && k8sKb(`source.ip:${k8sQ(D.ip)} or destination.ip:${k8sQ(D.ip)}`, m, W.end, "Network logs of the pod IP (Zeek / Suricata)"),

@@ -191,7 +191,7 @@ def _sig(a, cl, note):
 
 
 def _ask(target, a, cl, note, dev, extra=""):
-    txt = corr_llm._complete(target, SYSTEM + extra, _prompt(a, cl, note, dev), 900, purpose="user-advice", actor="netmon (advice for the device owner)",
+    txt = corr_llm._complete(target, SYSTEM + extra, _prompt(a, cl, note, dev), 900, purpose="user-advice", actor="Syn (advice for the device owner)",
                              schemas=(SCHEMA, SCHEMA), fmts=(FMT, FMT))[0]
     try:
         return _clean(corr_llm._json(txt))

@@ -313,12 +313,14 @@
   function modelSelect(M, cur, placeholder) {
     const sel = document.createElement("select"); sel.className = "llm-sel";
     if (placeholder) sel.add(new Option(placeholder, ""));
+    if (placeholder && placeholder.includes("writes it")) sel.add(new Option("Claude app on this machine (no API key)", optKey("claude-app", "Claude")));
     const groups = [["lmstudio", (M.local || []).map((m) => [m.id, m.id + (m.loaded ? " (loaded)" : "")])], ...(M.custom || []).map((g) => [g.provider, g.models.map((m) => [m.id, m.id])])];
     for (const [prov, items] of groups) {
       if (!items.length) continue;
       items.forEach(([id, label]) => sel.add(new Option(`${label} · ${PROV[prov] || prov}`, optKey(prov, id))));
     }
-    if (cur && cur.model) { const k = optKey(cur.provider, cur.model); if (![...sel.options].some((o) => o.value === k)) sel.add(new Option(`${cur.model} (current, unavailable)`, k)); sel.value = k; }
+    if (cur && cur.model && cur.provider !== "claude-app") { const k = optKey(cur.provider, cur.model); if (![...sel.options].some((o) => o.value === k)) sel.add(new Option(`${cur.model} (current, unavailable)`, k)); sel.value = k; }
+    if (cur && cur.provider === "claude-app") sel.value = optKey("claude-app", "Claude");
     return sel;
   }
   function modelsCard(D) {
@@ -330,30 +332,32 @@
     note.textContent = D.admin ? "Event reviewer: decides every proposed link, continuously, and is also used by the review job (copies matching earlier notes onto new events). Cloud models are billed per call; local models are free but need the local model server. Event research: used only when a person clicks Send to research - never on a schedule. It needs a reasoning-capable model (several tool calls per event); give it some extra reasoning tokens on its AI providers row, or pick a local reasoning model on the local model server. Chat: the Ask AI assistant, works on any model. Add cloud models in the AI providers box. Whether each model is up: AI pipeline monitoring > Models."
       : "Only an admin can change models.";
     const rows = [["correlation", "Event reviewer · review job", D.config?.correlation || {}], ["research", "Event research (Send to research only) · needs reasoning", D.research && !D.research.error ? D.research : {}],
-      ["chat", "Chat (Ask AI)", D.chat || {}]];
+      ["chat", "Chat (Ask AI)", D.chat || {}], ["es_planner", "Elasticsearch planner · plans the reviewer's searches", D.config?.es_planner || {}], ["es_writer", "Search writer · turns your plain-English request into a search (planning review page)", D.config?.es_writer || {}]];
     loadModels().then((M) => {
       if (!(M.custom || []).length && !(M.local || []).length) note.textContent = "No models available yet: add an AI provider below, or start the local model server (NETMON_LLM_URL). " + note.textContent;
       const reasoningTokens = (provider) => (provider === "lmstudio" ? null : ((M.custom || []).find((g) => g.provider === provider) || {}).reasoning_tokens ?? null);
       for (const [sec, label, cur] of rows) {
         const r = body.appendChild(document.createElement("div")); r.className = "llm-row";
         r.appendChild(Object.assign(document.createElement("span"), { className: "k", textContent: label }));
-        const sel = r.appendChild(modelSelect(M, cur, sec === "correlation" ? null : "— choose a model —")); sel.disabled = !D.admin;
+        const sel = r.appendChild(modelSelect(M, cur, sec === "correlation" ? null : sec === "es_writer" ? "— none: the planner / event reviewer writes it —" : sec === "es_planner" ? "— none: the event reviewer plans its own searches —" : "— choose a model —")); sel.disabled = !D.admin;
+        if (sec === "es_planner") r.title = "A small model trained only to plan Elasticsearch searches (e.g. syn-esquery-flash). When set and the event reviewer may search, it writes the look-ups-first searches - each with a plain-English reason shown on the event - and the reviewer then decides with the results. Web look-ups stay with the reviewer. If the planner fails, the reviewer plans as before.";
         const msg = r.appendChild(Object.assign(document.createElement("span"), { className: "small muted" }));
         const warn = sec === "research" ? r.appendChild(Object.assign(document.createElement("span"), { className: "small warn" })) : null;
         const showWarn = (provider) => { if (!warn) return; const rt = reasoningTokens(provider);
           warn.textContent = rt === 0 ? " ⚠ this provider has 0 reasoning tokens set (AI providers > edit) - research quality will suffer" : ""; };
         msg.textContent = cur.model ? `now: ${PROV[cur.provider] || cur.provider} · ${cur.model}` : sec === "research" ? (D.research?.error || "not set: Send to research is unavailable until a reasoning-capable model is chosen")
-          : sec === "chat" ? "not set: chat is off until a model is chosen" : "now: auto (first model the local server lists)";
+          : sec === "chat" ? "not set: chat is off until a model is chosen" : sec === "es_writer" ? "now: none - the planner / event reviewer writes it" : sec === "es_planner" ? "now: none - the event reviewer plans its own searches" : "now: auto (first model the local server lists)";
         if (sec === "research") showWarn(cur.provider);
         if (sec === "research" && cur.model) previewResearchCost(cur.provider, cur.model, M, cur);
         // picking a model applies it straight away (no Save button)
         sel.onchange = async () => {
-          if (!D.admin || !sel.value || sel.value === optKey(cur.provider, cur.model)) return;
-          const [provider, ...rest] = sel.value.split("|"), model = rest.join("|");
+          if (!D.admin || (!sel.value && sec !== "es_planner" && sec !== "es_writer") || sel.value === optKey(cur.provider, cur.model)) return;
+          if (!sel.value && !cur.model) return;
+          const [provider, ...rest] = sel.value ? sel.value.split("|") : [""], model = rest.join("|");
           if (sec === "research") { previewResearchCost(provider, model, M, cur); showWarn(provider); }
           sel.disabled = true; msg.textContent = "switching…";
           try { const r2 = await apiPost("/api/llm/config", { section: sec, provider, model }); const now = r2[sec] || {};
-            cur.provider = now.provider; cur.model = now.model; msg.textContent = `now using: ${PROV[now.provider] || now.provider} · ${now.model}`;
+            cur.provider = now.provider; cur.model = now.model; msg.textContent = now.model ? `now using: ${PROV[now.provider] || now.provider} · ${now.model}` : "now: none - the event reviewer plans its own searches";
             if (sec === "research") { previewResearchCost(now.provider, now.model, M, cur); showWarn(now.provider); } }
           catch (e) { msg.textContent = "error: " + e.message; sel.value = optKey(cur.provider, cur.model); }
           sel.disabled = !D.admin;
@@ -381,7 +385,7 @@
     if (!D.admin) c.appendChild(Object.assign(document.createElement("div"), { className: "small muted", textContent: "Only an admin can change these." }));
     return c;
   }
-  // netmon web cache: the same web search / page within N days is answered from corr_llm.db instead of Firecrawl (admin)
+  // Syn web cache: the same web search / page within N days is answered from corr_llm.db instead of Firecrawl (admin)
   function webCacheRow(D) {
     const C = D.web_cache || { enabled: true, days: 7, limit: 30 };
     const r = document.createElement("div"); r.className = "llm-row";
@@ -410,7 +414,7 @@
       catch (e) { msg.textContent = "error: " + e.message; btn.disabled = false; }
     };
     clr.onclick = async () => {
-      if (!confirm("Clear the netmon web cache? The next look-ups go to the web search service again.")) return;
+      if (!confirm("Clear the Syn web cache? The next look-ups go to the web search service again.")) return;
       clr.disabled = true; msg.textContent = "clearing…";
       try { const r2 = await apiPost("/api/llm/webcache", { action: "clear" }); Object.assign(C, r2.web_cache || {}); msg.textContent = `cleared ${fn(r2.web_cache?.cleared || 0)} · ` + show(C); }
       catch (e) { msg.textContent = "error: " + e.message; }
@@ -900,7 +904,7 @@
       the model list comes live from its <span class="mono">/v1/models</span>). Add any number of other AI services that take an API key. <b>OpenAI / OpenAI-compatible</b> covers
       OpenAI itself and services with the same API (OpenRouter, Groq, Mistral, Together, DeepSeek, Gemini's OpenAI endpoint, a self-hosted vLLM, SGLang or llama.cpp server...);
       <b>Anthropic</b> is Anthropic's API with an Anthropic API key. Their models can be picked for the event reviewer, event research and the chat.
-      Keys are stored on the dashboard's state volume (readable only by netmon) and never shown again.</div>
+      Keys are stored on the dashboard's state volume (readable only by Syn) and never shown again.</div>
       <div class="prov-list" style="margin-top:8px"></div><div class="prov-form"></div>
       <div style="margin-top:8px"><button type="button" class="prov-add">Add provider</button> <span class="small muted prov-msg"></span></div>`);
     c.id = "ai-providers";
@@ -1057,16 +1061,24 @@
       <div class="llm-row" style="margin-top:8px"><span class="k">Settings</span>
         <label class="small"><input type="checkbox" name="en" ${cfg.enabled ? "checked" : ""}> use the decision model</label>
         <label class="small">related if p ≥ <input type="number" name="rm" min="0.05" max="0.95" step="0.05" value="${cfg.related_min ?? 0.5}" style="width:5em"></label>
-        <button type="button" name="save" disabled>Save</button><span class="small muted msg">${D.admin ? "" : "only an admin can change this"}</span></div>`);
+        <button type="button" name="save" disabled>Save</button><span class="small muted msg">${D.admin ? "" : "only an admin can change this"}</span></div>
+      ${cfgMode ? `<div class="llm-row" style="margin-top:6px"><span class="k">API key</span>
+        <input type="password" name="key" autocomplete="new-password" maxlength="512" placeholder="${cfg.key_set ? "stored " + esc(cfg.key_hint || "") + " · type to replace" : "none · optional"}" style="width:18em">
+        ${cfg.key_set ? '<label class="small"><input type="checkbox" name="clr"> remove the stored key</label>' : ""}
+        <span class="small muted">sent as <span class="mono">Authorization: Bearer</span> to the decision-model server (for a server started with <span class="mono">--api-key</span>); never shown again</span></div>` : ""}`);
     c.id = "ai-clef";
     if (!cfgMode) { c.querySelector('.llm-row [name="save"]')?.closest(".llm-row")?.remove(); return c; }
     if (!K.error) {
       const q = (n) => c.querySelector(`[name="${n}"]`), btn = q("save"), msg = c.querySelector(".msg");
-      ["en", "rm"].forEach((n) => { q(n).disabled = !D.admin; q(n).addEventListener("input", () => { btn.disabled = !D.admin; }); });
+      ["en", "rm", "key", "clr"].filter((n) => q(n)).forEach((n) => { q(n).disabled = !D.admin; q(n).addEventListener("input", () => { btn.disabled = !D.admin; }); });
       btn.onclick = async () => {
         btn.disabled = true; msg.textContent = "saving…";
-        try { const r = await apiPost("/api/llm/clef", { enabled: q("en").checked, related_min: +q("rm").value });
-              msg.textContent = `saved · ${r.clef.enabled ? "on" : "off"} (from the next pass)`; }
+        const body = { enabled: q("en").checked, related_min: +q("rm").value };
+        if (q("clr")?.checked) body.clear_key = true; else if (q("key")?.value.trim()) body.api_key = q("key").value.trim();
+        try { const r = await apiPost("/api/llm/clef", body);
+              if (q("key")) { q("key").value = ""; q("key").placeholder = r.clef.key_set ? `stored ${r.clef.key_hint || ""} · type to replace` : "none · optional"; }
+              if (q("clr")) q("clr").checked = false;
+              msg.textContent = `saved · ${r.clef.enabled ? "on" : "off"} · key ${r.clef.key_set ? "set" : "none"} (from the next pass)`; }
         catch (e) { msg.textContent = "error: " + e.message; btn.disabled = false; }
       };
     }
@@ -1086,14 +1098,16 @@
     return c;
   }
   function clefServerCard(D) {
-    const c = card("Decision model server", `<div class="small muted">The decision model is served by any inference server that implements the
-      <b>System One decision API</b> on loopback: <span class="mono">POST /v1/systemone</span> (a state plus typed questions in, one probability per answer out)
-      and <span class="mono">GET /health</span>. netmon can manage two kinds: a <b>Kubernetes deployment</b> (SGLang, controlled with kubectl) or a
+    const c = card("Decision model server", `<div class="small muted">The default decision model is <b>syn-correlation-flash</b>, Syn's own model
+      (distilled from Cloudflare clef onto Gemma 4 E4B, FP8, ≈8 GB): a vLLM server on <span class="mono">127.0.0.1:30893</span> that answers each
+      question with one token (A = no, B = yes; the probability comes from the two token logprobs). A server implementing the
+      <b>System One decision API</b> on loopback (<span class="mono">POST /v1/systemone</span>, <span class="mono">GET /health</span>) still works for
+      Cloudflare clef. Syn can manage two kinds: a <b>Kubernetes deployment</b> (vLLM syn-correlation-flash, controlled with kubectl) or a
       <b>host service</b> (llama.cpp <span class="mono">llama-server</span>, systemd user unit <span class="mono">netmon-clef</span>). Any other compatible server works too:
-      set <span class="mono">NETMON_CLEF_URL</span> in dashboard/.env. Settings are stored in the netmon database; saving restarts the server (≈30 s for a 27B model, links wait meanwhile).</div>
+      set <span class="mono">NETMON_CLEF_URL</span> in dashboard/.env. Settings are stored in the Syn database; saving restarts the server (≈30 s for a 27B model, links wait meanwhile).</div>
       <div class="cs-body small" style="margin-top:8px">${D.admin ? "loading…" : "Only an admin can see and change the server settings."}</div>
       <details style="margin-top:10px"><summary><b>Requirements</b></summary><div class="small" style="margin-top:6px"><ul>
-        <li><b>Model:</b> a System One decision model - Cloudflare <i>clef</i> (27B, recommended: more accurate links) or <i>clef-flash</i> (9B, ~3× faster).
+        <li><b>Model:</b> <i>syn-correlation-flash</i> (default, Kubernetes) or a System One decision model - Cloudflare <i>clef</i> (27B) or <i>clef-flash</i> (9B) - on the host service.
           GGUF files for llama.cpp, Hugging Face weights for SGLang. Text only: no projector (mmproj) file.</li>
         <li><b>Server:</b> must compute token probabilities (logits) and expose <span class="mono">/v1/systemone</span> - llama.cpp <span class="mono">llama-server</span>
           or SGLang builds with System One support. A plain chat-completions server cannot run it.</li>
@@ -1103,7 +1117,7 @@
       </ul></div></details>
       <details style="margin-top:6px"><summary><b>Stand-up instructions</b> (host service; new host or rebuilt machine)</summary><div class="small" style="margin-top:6px">
       <ol>
-        <li><b>Runtime.</b> Install a llama.cpp build whose <span class="mono">llama-server</span> supports System One, with GPU support. netmon finds it on the
+        <li><b>Runtime.</b> Install a llama.cpp build whose <span class="mono">llama-server</span> supports System One, with GPU support. Syn finds it on the
           <span class="mono">PATH</span>, in <span class="mono">CLEF_SERVER_DIRS</span>, or at <span class="mono">CLEF_SERVER</span>; check with
           <pre class="mono">llama-server --version</pre></li>
         <li><b>Model.</b> Download a clef GGUF into <span class="mono">~/models</span> (or a folder named in <span class="mono">CLEF_MODELS_DIR</span>):
@@ -1130,7 +1144,7 @@ curl -s localhost:8091/v1/systemone -H 'content-type: application/json' \
     const gb = (m) => `${esc(m.name)} (${esc(m.gb)} GB${m.flash ? ", flash" : ""})`;
     const render = (S) => {
       const s = S.settings || {}, run = S.running, base = (p) => esc(String(p || "").split("/").slice(-2, -1)[0] || "");
-      const bsel = `<div class="llm-row"><span class="k">Backend</span><select name="backend"><option value="patapsco" ${S.backend === "patapsco" ? "selected" : ""}>Kubernetes deployment (SGLang, kubectl)</option><option value="host" ${S.backend === "host" ? "selected" : ""}>Host service (llama-server, netmon-clef unit)</option></select></div>`;
+      const bsel = `<div class="llm-row"><span class="k">Backend</span><select name="backend"><option value="patapsco" ${S.backend === "patapsco" ? "selected" : ""}>Kubernetes deployment (vLLM syn-correlation-flash, kubectl)</option><option value="host" ${S.backend === "host" ? "selected" : ""}>Host service (llama-server, netmon-clef unit)</option></select></div>`;
       if (S.backend === "patapsco") {
         body.innerHTML = `<div class="idgrid">
           <span class="k">Deployment</span><span><b class="${S.active === "active" ? "good" : "bad"}">${esc(S.active)}</b> · ${esc(S.unit)} · ${fn(S.replicas || 0)} replica(s)</span>
@@ -1177,11 +1191,11 @@ curl -s localhost:8091/v1/systemone -H 'content-type: application/json' \
       .catch((e) => (body.innerHTML = `<span class="bad">server status unavailable: ${esc(e.message)}</span> (host broker netmon-broker running?)`));
     return c;
   }
-  // Review log: every correlation-review pass that did work or failed, and every review-job run (Elasticsearch netmon.review)
+  // Review log: every correlation-review pass that did work or failed, and every review-job run (Elasticsearch syn.review)
   function reviewLogCard() {
     const c = card("Review log", `<div class="small muted">One entry per correlation-review pass (decision model links and labels, event reviewer notes) that did work or
-      hit a problem. Sent to Elasticsearch (event.dataset <span class="mono">netmon.review</span>, daily index
-      <span class="mono">logs-netmon.YYYY.MM.DD</span>).</div>
+      hit a problem. Sent to Elasticsearch (event.dataset <span class="mono">syn.review</span>, daily index
+      <span class="mono">logs-syn.YYYY.MM.DD</span>).</div>
       <div class="llm-row" style="margin-top:6px"><span class="k">Period</span><select name="h"><option value="1">1 h</option><option value="24" selected>24 h</option>
       <option value="168">7 days</option><option value="720">30 days</option></select> <button type="button" name="r">Refresh</button> <span class="small muted src"></span></div>
       <div class="rl-body small">loading…</div>`);
@@ -1465,7 +1479,7 @@ curl -s localhost:8091/v1/systemone -H 'content-type: application/json' \
         <span class="k">Model</span><span class="mono">${esc(st.model || "auto (loaded model)")}</span><span class="k">Provider</span><span>${esc(PROV[st.provider || D.config?.correlation?.provider] || "Local server")} · <a href="#/aiconfig?at=ai-models">change</a></span>
         <span class="k">Endpoint</span><span class="mono">${esc(D.url)}</span>
         <span class="k">Settings</span><span>${D.workers} parallel · reasoning ${esc(D.reasoning)}</span>
-        <span class="k">Elasticsearch</span><span>${D.config?.es_queries?.enabled ? `may search, up to ${D.config.es_queries.max} per event (<a href="#/aiconfig?at=ai-lookups">change</a>)${D.config?.lookup_plan?.enabled !== false ? " · look-ups first" : ""} · ${fn(D.es_queries?.last_day || 0)} queries in 24 h${D.es_queries?.reviews_day ? ` · ${D.es_queries.pct_reviews_es_day ?? 0}% of reviews` : ""}` : `no searches · <a href="#/aiconfig?at=ai-lookups">change</a>`}</span>
+        <span class="k">Elasticsearch</span><span>${D.config?.es_queries?.enabled ? `may search, up to ${D.config.es_queries.max} per event (<a href="#/aiconfig?at=ai-lookups">change</a>)${D.config?.lookup_plan?.enabled !== false ? " · look-ups first" + (D.config?.es_planner?.model ? ` (planned by ${esc(D.config.es_planner.model)})` : "") : ""} · ${fn(D.es_queries?.last_day || 0)} queries in 24 h${D.es_queries?.reviews_day ? ` · ${D.es_queries.pct_reviews_es_day ?? 0}% of reviews` : ""}` : `no searches · <a href="#/aiconfig?at=ai-lookups">change</a>`}</span>
         <span class="k">Web search</span><span>${D.config?.web_search?.enabled ? `may search${D.config.web_search.provider ? ` (${esc(D.config.web_search.provider)})` : ""}, up to ${D.config.web_search.max} per event (<a href="#/aiconfig?at=ai-lookups">change</a>) · ${isAdmin() ? `<a href="#/audit?action=aireview.websearch&range=24h" title="each web look-up is an entry in the Audit log">${fn(D.web_queries?.last_day || 0)} look-ups in 24 h</a>` : `${fn(D.web_queries?.last_day || 0)} look-ups in 24 h`} · ${D.web_queries?.pct_reviews_web_day ?? 0}% of reviews` : `off · <a href="#/aiconfig?at=ai-lookups">change</a>`}</span>
         <span class="k">Event research Elasticsearch</span><span>${fn(D.es_queries?.research?.last_day || 0)} queries in 24 h · ${fn(D.es_queries?.research?.total || 0)} total</span>
         <span class="k">Activity</span><span>${st.busy ? `<b>reviewing now</b> · ${fn(st.decided_this_run)} decided${st.es_queries_this_run ? `, ${fn(st.es_queries_this_run)} searches` : ""}${st.web_queries_this_run ? `, ${fn(st.web_queries_this_run)} web look-ups` : ""} this pass` : st.last_run ? `last pass finished ${esc(ago(st.last_run))}` : "starting (first pass begins ~15 s after the dashboard starts)"}</span>

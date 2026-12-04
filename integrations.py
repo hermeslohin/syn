@@ -28,7 +28,7 @@ INDEX_DEFAULTS = {"zeek": "logs-zeek-so", "suricata": "logs-suricata.alerts-so",
 INDEX_LABELS = {"zeek": "Network logs (Zeek: conn, dns, ssl, dhcp, notice…)", "suricata": "IDS alerts (Suricata)",
                 "detections": "Detection rule hits (Security Onion detections)"}
 UNIFI_DEFAULT = "https://api.ui.com"
-AUDIT_INDEX = "logs-netmon"  # dashboard audit log (dashboard/app/audit.py); its own key: create_doc + read on this index only
+AUDIT_INDEX = "logs-syn"  # dashboard audit log (dashboard/app/audit.py); its own key: create_doc + read on this index only
 WEB_PROVIDERS = {"duckduckgo": "DuckDuckGo (no key)", "firecrawl": "Firecrawl", "brave": "Brave Search", "tavily": "Tavily"}
 FIRECRAWL_DEFAULT = "https://api.firecrawl.dev"  # Firecrawl cloud; a self-hosted instance gets its own URL (key optional)
 # OpenCTI threat-intel platform (opencti.py): pull indicators into the feed matcher, report sightings/incidents back.
@@ -111,7 +111,7 @@ def audit_index():
 
 
 def audit_send(who):
-    """Is the audit log (logs-netmon) written for this background actor? who: "reviewer" | "researcher". On unless switched off."""
+    """Is the audit log (logs-syn) written for this background actor? who: "reviewer" | "researcher". On unless switched off."""
     return (load().get("audit") or {}).get("send_" + who) is not False
 
 

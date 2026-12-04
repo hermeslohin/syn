@@ -88,7 +88,9 @@ def _db():
     for col, decl in (("status", "TEXT NOT NULL DEFAULT 'approved'"), ("role", "TEXT"), ("reviewed_by", "TEXT"), ("reviewed_at", "REAL"),
                       ("verdict", "TEXT NOT NULL DEFAULT ''"),  # verdict: a person's expected / benign / suspicious call (authoritative)
                       ("scope", "TEXT NOT NULL DEFAULT ''"),  # JSON list of artifact keys an expected / benign verdict applies to (any event showing all of them)
-                      ("edited_by", "TEXT"), ("edited_at", "REAL")):  # last person who changed the note on Security > Event notes
+                      ("edited_by", "TEXT"), ("edited_at", "REAL"),  # last person who changed the note on Security > Event notes
+                      ("expires_at", "REAL"),  # a verdict stops counting after this time (NULL = until removed)
+                      ("ti_seen", "TEXT")):  # JSON {feeds, score}: the threat intel the event showed when the verdict was given
         if col not in have:  # older kb.db: every existing note was written by an admin/defender, so it stays approved
             c.execute(f"ALTER TABLE event_notes ADD COLUMN {col} {decl}")
     return c
@@ -684,6 +686,10 @@ def add_ioc_notes(iocs, model="", via="event reviewer"):
     a later report naming it adds its link to the same note instead of a new one. Notes a person approved or rejected are
     left alone (add_host_note refuses). -> number of notes written."""
     n = 0
+    try:
+        cleared = scoped_verdicts()
+    except Exception:  # noqa: BLE001
+        cleared = []
     for a in iocs or []:
         kind, val, src = str(a.get("kind") or ""), str(a.get("value") or "").strip(), str(a.get("src_url") or "").strip()
         url = ""
@@ -692,6 +698,8 @@ def add_ioc_notes(iocs, model="", via="event reviewer"):
             kind, url, val = "dns", val, (m.group(1) if m else "")
         val = val.lower() if kind in ("dns", "ip", "hash") else val
         if kind not in ("dns", "ip", "hash") or not valid_art(kind, val) or not re.match(r"https?://", src):
+            continue
+        if kind == "dns" and dns_cleared(val, cleared):  # a person said this domain is fine: no "malicious" note for it
             continue
         tag, subj = f"[ioc:{kind}:{val}]", f"art:{kind}:{val}"
         try:
@@ -775,6 +783,13 @@ def external_ips(ev):
     return out[:8]
 
 
+def _grp_expires(ns):
+    """When a grouped entry (IP / domain / certificate) disappears: its last note's expiry (None = expiry off). Each use of
+    any of its notes restarts that note's clock, so the entry lives as long as its most recently used note."""
+    ex = [float(x["expires"]) for x in ns if x.get("expires")]
+    return max(ex) if ex and len(ex) == len(ns) else None
+
+
 def internet_notes(q=""):
     """Notes about external IPs (subject ip:<public ip> or art:ip:<public ip>) and CIDR ranges (net:<cidr>), grouped per
     IP / range: [{ip, notes: [...], n, updated, range}]. An IP / range whose notes all timed out is not listed (it is deleted)."""
@@ -785,7 +800,8 @@ def internet_notes(q=""):
         ip = s[3:] if s.startswith("ip:") else s[7:] if s.startswith("art:ip:") else s[4:] if s.startswith("net:") else None
         if ip and ("/" in ip or is_external(ip)):
             by.setdefault(ip, []).append(n)
-    out = [{"ip": ip, "n": len(ns), "updated": max(float(x.get("updated") or 0) for x in ns), "notes": ns, "range": "/" in ip} for ip, ns in by.items()]
+    out = [{"ip": ip, "n": len(ns), "updated": max(float(x.get("updated") or 0) for x in ns), "notes": ns, "range": "/" in ip,
+            "expires": _grp_expires(ns)} for ip, ns in by.items()]
     return sorted(out, key=lambda r: -r["updated"])
 
 
@@ -841,7 +857,7 @@ def dns_notes(q=""):
         if d:
             by.setdefault(d, []).append(n)
     out = [{"domain": d, "n": len(ns), "updated": max(float(x.get("updated") or 0) for x in ns), "notes": ns,
-            "parent": (dns_suffixes(d)[1] if len(dns_suffixes(d)) > 1 else "")} for d, ns in by.items()]
+            "parent": (dns_suffixes(d)[1] if len(dns_suffixes(d)) > 1 else ""), "expires": _grp_expires(ns)} for d, ns in by.items()]
     return sorted(out, key=lambda r: -r["updated"])
 
 
@@ -853,7 +869,8 @@ def cert_notes(q=""):
         s = str(n["subject"])
         if s.startswith("art:cert:"):
             by.setdefault(s[9:], []).append(n)
-    out = [{"sha256": k, "n": len(ns), "updated": max(float(x.get("updated") or 0) for x in ns), "notes": ns} for k, ns in by.items()]
+    out = [{"sha256": k, "n": len(ns), "updated": max(float(x.get("updated") or 0) for x in ns), "notes": ns, "expires": _grp_expires(ns)}
+           for k, ns in by.items()]
     return sorted(out, key=lambda r: -r["updated"])
 
 
@@ -865,7 +882,7 @@ def cert_names(ev):
 def put(doc):
     """AI write path: {"model", "via", "host_notes": [{ip|mac|host|subject, category, text, id?}], "host_notes_delete": [ids]}."""
     model = str(doc.get("model") or "unknown")[:80]
-    via = str(doc.get("via") or "netmon research")[:80]
+    via = str(doc.get("via") or "Syn research")[:80]
     reg, added, updated, bad = _registry(), 0, 0, []
     for n in doc.get("host_notes") or []:
         try:
@@ -890,9 +907,10 @@ def put(doc):
 
 # ---------------------------------------------------------------- event notes (people)
 _ECOLS = ("id", "skey", "eid", "label", "author", "text", "ts", "status", "role", "reviewed_by", "reviewed_at", "verdict", "scope",
-          "edited_by", "edited_at")
+          "edited_by", "edited_at", "expires_at", "ti_seen")
 # fixed statements (column list is the constant above; values are always bound parameters)
-_ENOTE_SEL = ("SELECT id, skey, eid, label, author, text, ts, status, role, reviewed_by, reviewed_at, verdict, scope, edited_by, edited_at "
+_ENOTE_SEL = ("SELECT id, skey, eid, label, author, text, ts, status, role, reviewed_by, reviewed_at, verdict, scope, edited_by, edited_at, "
+              "expires_at, ti_seen "
               "FROM event_notes ")
 SCOPE_VERDICTS = ("expected", "benign")  # verdicts a person may extend to other events by choosing the artifacts they apply to
 SCOPE_MAX = 20
@@ -986,10 +1004,10 @@ def event_notes(eids, ai=False, author=None):
         return out
     ks = list(keys)
     extra, xargs = "", []
-    if ai:
-        extra += " AND status='approved'"
+    if ai:  # approved, and a verdict that has run out no longer counts (the note's words still show on screens)
+        extra, xargs = extra + " AND status='approved' AND (expires_at IS NULL OR expires_at > ?)", [time.time()]
     if author is not None:
-        extra, xargs = extra + " AND author=?", [str(author)]
+        extra, xargs = extra + " AND author=?", xargs + [str(author)]
     with _db() as c:
         for i in range(0, len(ks), 500):
             ch = ks[i:i + 500]
@@ -1002,8 +1020,9 @@ def event_notes(eids, ai=False, author=None):
 
 def all_event_notes(limit=500, ai=False):
     with _db() as c:
-        w = "WHERE status='approved' " if ai else ""
-        rows = [dict(zip(_ECOLS, r)) for r in c.execute(f"SELECT {','.join(_ECOLS)} FROM event_notes {w}ORDER BY ts DESC LIMIT ?", (limit,))]
+        w = "WHERE status='approved' AND (expires_at IS NULL OR expires_at > ?) " if ai else ""  # an expired verdict no longer counts
+        rows = [dict(zip(_ECOLS, r)) for r in c.execute(f"SELECT {','.join(_ECOLS)} FROM event_notes {w}ORDER BY ts DESC LIMIT ?",
+                                                        ((time.time(), limit) if ai else (limit,)))]
         if not ai:  # pending notes must never fall off the human review list
             seen = {n["id"] for n in rows}
             rows += [dict(zip(_ECOLS, r)) for r in c.execute(f"SELECT {','.join(_ECOLS)} FROM event_notes WHERE status='pending' ORDER BY ts DESC")
@@ -1020,6 +1039,12 @@ def _enote(r):
     except (TypeError, ValueError):
         n["scope"] = []
     n["artifacts"] = n["scope"] or sorted(artifact_keys(n["text"]))
+    try:
+        t = json.loads(n.get("ti_seen") or "null")
+        n["ti_seen"] = t if isinstance(t, dict) else None
+    except (TypeError, ValueError):
+        n["ti_seen"] = None
+    n["expired"] = bool(n.get("expires_at") and n["expires_at"] <= time.time())
     return n
 
 
@@ -1048,13 +1073,18 @@ def clean_scope(keys):
             v = v[:200]
             if not v.isprintable():
                 continue
+        elif kind == "dns" and v.startswith("*."):  # a domain and all of its subdomains
+            v = v[2:].lower().strip(".")
+            if not valid_art("dns", v) or not wild_ok(v):
+                continue
+            v = "*." + v
         elif kind == "proc":
             v = _proc_key(v)[5:]  # same base-name form as event_artifact_keys
             if not valid_art("process", v):
                 continue
         elif not valid_art(_SCOPE_KINDS[kind], v):
             continue
-        if kind in ("dns", "user", "cert"):
+        if kind in ("dns", "user", "cert") and not v.startswith("*."):
             v = v.lower().strip(".")
         k = f"{kind}:{v}"
         if k not in out:
@@ -1063,29 +1093,138 @@ def clean_scope(keys):
 
 
 def scoped_verdicts():
-    """Approved expected / benign verdict notes that carry a scope (the artifacts a person said they apply to), newest first."""
+    """Approved, unexpired expected / benign verdict notes that carry a scope (the artifacts a person said they apply to),
+    newest first."""
     with _db() as c:
         rows = c.execute(f"SELECT {','.join(_ECOLS)} FROM event_notes WHERE status='approved' AND verdict IN ('expected','benign') "
-                         "AND scope NOT IN ('', '[]') ORDER BY ts DESC LIMIT 2000").fetchall()
+                         "AND scope NOT IN ('', '[]') AND (expires_at IS NULL OR expires_at > ?) ORDER BY ts DESC LIMIT 2000",
+                         (time.time(),)).fetchall()
     return [n for n in (_enote(r) for r in rows) if n["scope"]]
+
+
+# second-level labels under which every registrable domain sits one label deeper (example.co.uk, example.com.au)
+_SLD = ("co", "com", "net", "org", "gov", "edu", "ac", "ne", "or", "go")
+
+
+def wild_ok(base):
+    """A domain a person may extend a verdict to with all of its subdomains: at least a registrable domain (optimizely.com,
+    example.co.uk), never a bare suffix such as com or co.uk."""
+    p = str(base or "").lower().strip(".").split(".")
+    if len(p) < 2:
+        return False
+    return not (len(p) == 2 and len(p[-1]) == 2 and p[0] in _SLD)
+
+
+def dns_wild_keys(names):
+    """For DNS names an event shows: the dns:*.<parent> scope keys a person may pick (the name itself with its subdomains and
+    each parent down to the registrable domain)."""
+    out = []
+    for nm in names:
+        p = str(nm or "").lower().strip(".").split(".")
+        for i in range(len(p) - 1):
+            b = ".".join(p[i:])
+            if wild_ok(b) and valid_art("dns", b) and f"dns:*.{b}" not in out:
+                out.append(f"dns:*.{b}")
+    return out
+
+
+def key_in(k, ev):
+    """Does an event with artifact keys ev show scope key k? dns:*.<d> = <d> itself or any name under it."""
+    if k in ev:
+        return True
+    if k.startswith("dns:*."):
+        d = k[6:]
+        return any(x.startswith("dns:") and not x.startswith("dns:*.") and (x[4:] == d or x[4:].endswith("." + d)) for x in ev)
+    return False
 
 
 def scope_matches(ev_keys, notes):
     """The scoped verdict notes whose EVERY chosen artifact the event shows (a person's call on those artifacts)."""
     ev = set(ev_keys or ())
-    return [n for n in notes if n["scope"] and set(n["scope"]) <= ev]
+    return [n for n in notes if n["scope"] and all(key_in(k, ev) for k in n["scope"])]
+
+
+def dns_cleared(name, notes=None):
+    """A person's approved, unexpired expected / benign verdict that clears a DNS name everywhere: its scope is DNS only
+    (no device, finding or other artifact limits it) and names the domain or a *. parent of it. -> note or None."""
+    name = str(name or "").lower().strip(".")
+    if not name:
+        return None
+    for n in scoped_verdicts() if notes is None else notes:
+        sc = n.get("scope") or []
+        if sc and all(k.startswith("dns:") for k in sc) and covers_dns(sc, name):
+            return n
+    return None
+
+
+# AI notes that call a domain bad: indicator notes from threat reports and the event reviewer's per-domain judgements
+_DNS_BAD_TAG = re.compile(r"^\[(?:ioc|reviewer):dns:([^\]]{1,253})\]")
+
+
+def dispute_dns_notes(scope, by):
+    """A person cleared the DNS names in `scope` (expected / benign; dns:<name> or dns:*.<domain>): the AI's notes that call
+    one of them bad (a [ioc:dns:..] note, or a suspicious [reviewer:dns:..] note) are marked rejected - kept, never sent to
+    the AI again, and never rewritten by it (add_host_note refuses reviewed notes). -> ids marked."""
+    dns = [k for k in scope or () if k.startswith("dns:")]
+    if not dns:
+        return []
+    out = []
+    with _db() as c:
+        rows = c.execute("SELECT id, text, COALESCE(status,'') FROM host_notes WHERE author='ai' AND COALESCE(status,'') != 'rejected' "
+                         "AND (text LIKE '[ioc:dns:%' OR text LIKE '[reviewer:dns:%')").fetchall()
+        for nid, text, _st in rows:
+            m = _DNS_BAD_TAG.match(str(text or ""))
+            if not m or not covers_dns(dns, m.group(1)):
+                continue
+            if str(text).startswith("[reviewer:") and "(suspicious" not in text and "malicious" not in text.lower():
+                continue  # the reviewer's own expected / benign judgement agrees with the person
+            c.execute("UPDATE host_notes SET status='rejected', reviewed_by=?, reviewed_at=?, last_used=? WHERE id=?",
+                      (f"verdict:{str(by)[:50]}", time.time(), time.time(), nid))
+            out.append(nid)
+    return out
+
+
+def covers_dns(scope, name):
+    """Does a verdict scope name the DNS name (exactly, or with a *. parent above it)?"""
+    return key_in_any(scope, "dns:" + str(name or "").lower().strip("."))
+
+
+def key_in_any(scope, key):
+    return any(key_in(k, {key}) for k in scope or ())
 
 
 def verdict_text(verdict, author, text="", scope=None):
     """Note text for a person's verdict: the AI reads it as the analyst's final, authoritative call on the event (and, with a
-    scope, on any event that shows all of those artifacts)."""
+    scope, on any event that shows all of those artifacts; dns:*.<d> = <d> and all of its subdomains)."""
     who = str(author or "").replace("user:", "")
     sc = f"; applies to any event with {', '.join(scope)}" if scope else ""
     return (f"{VERDICT_TAG}{verdict.upper()} (set by {who}; authoritative - the network owner/defender has decided this event is "
             f"{verdict}{sc}; do not contradict it)" + (f". {text}" if text else ""))[:MAX_TEXT]
 
 
-def add_event_note(eid, text, author, label="", role="admin", verdict="", scope=None):
+EXPIRY_DAYS = (0, 7, 30, 90, 365)  # choices for how long an expected / benign verdict counts (0 = until removed)
+
+
+def _verdict_expiry(days, now=None):
+    """expires_at for a verdict that should count `days` days (None = until removed); only the offered choices are accepted."""
+    try:
+        d = int(days or 0)
+    except (TypeError, ValueError):
+        raise ValueError("expiry must be a number of days")
+    if d not in EXPIRY_DAYS:
+        raise ValueError(f"expiry must be one of {', '.join(map(str, EXPIRY_DAYS))} days")
+    return (now or time.time()) + d * 86400 if d else None
+
+
+def _ti_json(ti):
+    """The threat intel an event showed when the verdict was given -> stored JSON {feeds, score} ('' when none)."""
+    if not isinstance(ti, dict) or not ti.get("feeds"):
+        return ""
+    sc = ti.get("score")
+    return json.dumps({"feeds": sorted({str(f)[:60] for f in ti["feeds"]})[:20], "score": float(sc) if isinstance(sc, (int, float)) else None})
+
+
+def add_event_note(eid, text, author, label="", role="admin", verdict="", scope=None, expires_days=0, ti_seen=None):
     """Notes by a User-role account start 'pending' (hidden from the AI until approved); others are approved at once.
     verdict (expected / benign / suspicious): a person's call on the event - stored in its own column and written into the
     text, so it reaches every AI prompt; once approved, auto-close applies it to this event and its repeats."""
@@ -1099,15 +1238,17 @@ def add_event_note(eid, text, author, label="", role="admin", verdict="", scope=
     if not eid or not text:
         raise ValueError("event id and text required")
     status = "pending" if role == "user" else "approved"
+    exp = _verdict_expiry(expires_days) if verdict in SCOPE_VERDICTS else None
     k = next(iter(_skeys([eid])))
     with _db() as c:
         if status == "pending":
             n = c.execute("SELECT count(*) FROM event_notes WHERE author=? AND status='pending'", (str(author)[:60],)).fetchone()[0]
             if n >= MAX_PENDING_PER_USER:
                 raise ValueError(f"you already have {n} notes waiting for approval - wait for a defender to review them")
-        cur = c.execute("INSERT INTO event_notes (skey, eid, label, author, text, ts, status, role, verdict, scope) VALUES (?,?,?,?,?,?,?,?,?,?)",
+        cur = c.execute("INSERT INTO event_notes (skey, eid, label, author, text, ts, status, role, verdict, scope, expires_at, ti_seen) "
+                        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                         (k, eid, str(label or "")[:200], str(author)[:60], text, time.time(), status, str(role or "")[:20], verdict,
-                         json.dumps(scope) if scope else ""))
+                         json.dumps(scope) if scope else "", exp, _ti_json(ti_seen) if verdict in SCOPE_VERDICTS else ""))
         return cur.lastrowid
 
 
@@ -1193,9 +1334,10 @@ def signature_notes(author=None):
     return [{"type": t, "sig": k, "notes": v} for (t, k), v in out.items()]
 
 
-def update_event_note(note_id, text, by, role="admin", verdict=None, scope=None, author=None):
+def update_event_note(note_id, text, by, role="admin", verdict=None, scope=None, author=None, expires_days=None):
     """Edit an event note (Security > Event notes): the person's words, the verdict and the artifacts it covers.
-    verdict None keeps the current one, "" removes it; scope None keeps the current one (expected / benign only).
+    verdict None keeps the current one, "" removes it; scope None keeps the current one (expected / benign only);
+    expires_days None keeps the expiry, 0 = until removed, else counted from now.
     author: only that person's note (User-role accounts edit only their own). A User's edit goes back to 'pending' for a
     defender's approval; a defender's / admin's edit keeps the note's review status. Returns the updated note, or None."""
     try:
@@ -1219,8 +1361,11 @@ def update_event_note(note_id, text, by, role="admin", verdict=None, scope=None,
         if not full:
             raise ValueError("note text required")
         status, rb, ra = (("pending", None, None) if role == "user" else (n["status"], n["reviewed_by"], n["reviewed_at"]))
-        c.execute("UPDATE event_notes SET text=?, verdict=?, scope=?, status=?, reviewed_by=?, reviewed_at=?, edited_by=?, edited_at=? WHERE id=?",
-                  (full, v, json.dumps(sc) if sc else "", status, rb, ra, str(by)[:60], time.time(), nid))
+        exp = n["expires_at"] if expires_days is None else _verdict_expiry(expires_days)
+        exp = exp if v in SCOPE_VERDICTS else None
+        c.execute("UPDATE event_notes SET text=?, verdict=?, scope=?, status=?, reviewed_by=?, reviewed_at=?, edited_by=?, edited_at=?, "
+                  "expires_at=? WHERE id=?",
+                  (full, v, json.dumps(sc) if sc else "", status, rb, ra, str(by)[:60], time.time(), exp, nid))
         return _enote(c.execute(_ENOTE_SEL + "WHERE id=?", (nid,)).fetchone())
 
 
@@ -1259,7 +1404,7 @@ def dump(q=""):
 
 def main(argv):
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-    # as server.py does: store.py lives in the netmon root, and must use the writable /state DB, not the read-only copy
+    # as server.py does: store.py lives in the Syn root, and must use the writable /state DB, not the read-only copy
     os.environ.setdefault("NETMON_DB", os.path.join(os.path.dirname(DB), "netmon.db"))
     root = os.environ.get("NETMON_DIR", "/netmon")
     if os.path.isdir(root) and root not in sys.path:
@@ -1271,7 +1416,7 @@ def main(argv):
         out = put(doc)
         try:  # AI-written host notes coming back from event research (audit log, see audit.py)
             import audit
-            audit.llm("research-hostnotes", "event research", str(doc.get("model") or ""), user="netmon (event research)",
+            audit.llm("research-hostnotes", "event research", str(doc.get("model") or ""), user="Syn (event research)",
                       response=json.dumps(doc, default=str), message=f"event research: host notes from the LLM -> {json.dumps(out, default=str)[:200]}")
             audit.flush(drain=False)
         except Exception as e:  # noqa: BLE001 - never fail the job over the audit log

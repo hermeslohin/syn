@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Shared machinery of netmon's AI jobs (review.py, research.py): read-only tools, budget, conversation logs, snapshot load.
+"""Shared machinery of Syn's AI jobs (review.py, research.py): read-only tools, budget, conversation logs, snapshot load.
 
-The AI works through narrow, read-only tools (Elasticsearch search, netmon data, notes, optionally web search / fetch);
+The AI works through narrow, read-only tools (Elasticsearch search, Syn data, notes, optionally web search / fetch);
 each job adds its own submit_* tool that writes through enrich.sh (dashboard container).
 """
 import datetime as dt, glob, json, os, re, subprocess, sys, time  # noqa: F401,E401
@@ -256,11 +256,11 @@ class Job:
                           {"index": {"type": "string", "description": "index or pattern, e.g. logs-zeek-so"},
                            "body": {"type": "object", "description": "search body: query, aggs, size, sort, _source"},
                            "for_ids": {"type": "array", "items": {"type": "string"}, "description": "ids of the work items this search is about; each search is attached to those notes as a Kibana link"}}, ["index", "body"]),
-            "read_data": (self.t_read, "Read netmon data by path. Files: snapshot (full collected data), analysis (findings vs baseline), "
+            "read_data": (self.t_read, "Read Syn data by path. Files: snapshot (full collected data), analysis (findings vs baseline), "
                           "known_benign, policy. path uses '/' between keys, e.g. devices/192.168.1.20 or "
                           "alerts/signatures/0. Big objects come back as a key list with sizes.",
                           {"file": {"type": "string"}, "path": {"type": "string"}, "max_chars": {"type": "integer"}}, ["file"]),
-            "device_lookup": (self.t_device, "Everything netmon knows about one device (traffic, destinations, services, findings, notes).",
+            "device_lookup": (self.t_device, "Everything Syn knows about one device (traffic, destinations, services, findings, notes).",
                               {"query": {"type": "string", "description": "IP, MAC or name"}}, ["query"]),
             "notes_kb": (self.t_kb, "Notes knowledge base: host notes (AI and owner) per device and the owner's notes on events.",
                          {"filter": {"type": "string", "description": "optional IP / MAC / host / text filter"}}),

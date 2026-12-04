@@ -1,16 +1,21 @@
-"""Decision-model stage of the correlation review (Cloudflare clef-flash, a "System One" decision model).
+"""Decision-model stage of the correlation review (default: syn-correlation-flash, Syn's distilled decision model on an
+OpenAI-compatible vLLM server, answering one A/B token whose logprobs give p(yes) - _flash_ask; Cloudflare clef on the
+System One API and security-one are still supported).
 
 The model does not write text: it reads a state (JSON) and typed questions and returns a probability per answer,
 served on the System One API (/v1/systemone) by any compatible server on loopback: SGLang as a Kubernetes deployment
-(default; clef_server.py), llama.cpp's llama-server (host unit netmon-clef, clef.sh) or NETMON_CLEF_URL. netmon asks it one yes/no
+(default; clef_server.py), llama.cpp's llama-server (host unit netmon-clef, clef.sh) or NETMON_CLEF_URL. Syn asks it one yes/no
 ("noul") question per candidate link the correlation script proposed: are the two events related? That answer is the
 verdict (corr_llm.db tables `clef` + `verdicts`). The selected correlation model never decides a link: once every link
 is decided it makes one call per event with all its related events and notes (corr_llm.event_pass): it labels the event
 suspicious / benign / expected, writes the reason paragraph and the link artifacts. The decision model only decides links.
-Settings live in llm_config (key `clef`), edited on AI pipeline configuration > Decision model settings.
+Settings live in llm_config (key `clef`), edited on AI pipeline configuration > Decision model settings. An optional
+API key (for a server started with --api-key: llama-server, SGLang) is sent as "Authorization: Bearer"; it never
+leaves this module: config() returns only key_set / key_hint.
 """
 import json
 import os
+import re
 import sys
 import time
 import urllib.request
@@ -32,8 +37,9 @@ def _cfg_raw():
     return (corr_llm._raw_config().get("clef") or {})
 
 
-PATAPSCO_URL = "http://127.0.0.1:30891"  # Kubernetes backend: SGLang clef via a loopback NodePort service
-PATAPSCO_MODEL = "Cloudflare/clef"  # SGLang's served model name (FP8 online quantization); superagent-ai/security-one-27b also supported (_so_ask)
+PATAPSCO_URL = "http://127.0.0.1:30893"  # Kubernetes backend: syn-correlation-flash (vLLM, host network, bound to loopback)
+PATAPSCO_MODEL = "syn-correlation-flash"  # Syn's distilled decision model (Gemma 4 E4B, FP8); Cloudflare clef (/v1/systemone) and
+# superagent-ai/security-one-27b (_so_ask) are still supported when chosen in the settings
 
 
 LOOPBACK = ("http://127.0.0.1", "http://localhost", "http://[::1]")
@@ -71,15 +77,47 @@ def config():
             return max(0.05, min(0.95, float(c.get(k, d))))
         except (TypeError, ValueError):
             return d
-    return {"enabled": c.get("enabled", True) is not False, "url": url, "model": str(c.get("model") or (PATAPSCO_MODEL if url == PATAPSCO_URL else MODEL_DEFAULT)),
+    key = _key(c)
+    return {"enabled": c.get("enabled", True) is not False, "url": url, "key_set": bool(key),
+            "key_hint": (f"…{key[-4:]}" if len(key) > 12 else "set") if key else "", "model": str(c.get("model") or (PATAPSCO_MODEL if url == PATAPSCO_URL else MODEL_DEFAULT)),
             "related_min": thr("related_min", 0.5),
             "by": c.get("by"), "at": c.get("at")}
 
 
-def set_config(user, enabled=None, related_min=None):
+KEY_MAX = 512
+_KEY_RE = re.compile(r"[\x21-\x7e]+")  # printable ASCII, no spaces / CR / LF: safe as a header value
+
+
+def _key(c=None):
+    k = str((c if c is not None else _cfg_raw()).get("api_key") or "")
+    return k if _KEY_RE.fullmatch(k or "x") and len(k) <= KEY_MAX else ""
+
+
+def _headers(json_body=True):
+    h = {"Content-Type": "application/json"} if json_body else {}
+    k = _key()
+    if k:
+        h["Authorization"] = "Bearer " + k
+    return h
+
+
+def _scrub(msg):
+    k = _key()
+    return str(msg).replace(k, "…") if k else str(msg)
+
+
+def set_config(user, enabled=None, related_min=None, api_key=None, clear_key=False):
+    """api_key: a new key (None / "" keeps the stored one); clear_key: remove it."""
     import corr_llm
     raw = corr_llm._raw_config()
     c = dict(raw.get("clef") or {})
+    if clear_key:
+        c.pop("api_key", None)
+    elif api_key:
+        api_key = str(api_key).strip()
+        if len(api_key) > KEY_MAX or not _KEY_RE.fullmatch(api_key):
+            raise ValueError(f"API key must be 1-{KEY_MAX} printable characters with no spaces")
+        c["api_key"] = api_key
     if enabled is not None:
         c["enabled"] = bool(enabled)
     for k, v in (("related_min", related_min),):
@@ -125,7 +163,7 @@ def _so_ask(state, questions, url, timeout, model=""):
                            "sampling_params": {"max_new_tokens": 1, "temperature": 1.0, "top_p": 1.0, "top_k": -1, "ignore_eos": True},
                            "stream": False, "return_logprob": True, "token_ids_logprob": [i for i, _, _ in SO_LABELS],
                            "logprob_start_len": -1, "top_logprobs_num": 0, "return_text_in_logprobs": False}).encode()
-        req = urllib.request.Request(url + "/generate", data=body, headers={"Content-Type": "application/json"})  # noqa: S310
+        req = urllib.request.Request(url + "/generate", data=body, headers=_headers())  # noqa: S310
         for attempt in range(3):
             try:
                 with urllib.request.urlopen(req, timeout=timeout) as r:  # noqa: S310
@@ -145,6 +183,50 @@ def _so_ask(state, questions, url, timeout, model=""):
     return out, (time.time() - t) * 1000
 
 
+def _is_flash(model):
+    return "syn-correlation-flash" in str(model).lower()
+
+
+def _flash_messages(state, question):
+    """The exact chat the distilled model was trained on (syn-distill/clef_flash_train.py): system + State / Question / A-B options."""
+    user = (f"State:\n{state}\n\nQuestion:\n{question}\n\nOptions:\nA: no: The answer is no\nB: yes: The answer is yes\n\n"
+            "Return only the letter code of the best option.")
+    return [{"role": "system", "content": SO_SYSTEM}, {"role": "user", "content": user}]
+
+
+def _flash_ask(state, questions, url, timeout, model):
+    """syn-correlation-flash on an OpenAI-compatible server (vLLM): one-token answer, p(yes) = softmax of the B vs A logprobs."""
+    import math
+    out = {}
+    t = time.time()
+    for k, q in questions.items():
+        body = json.dumps({"model": model, "messages": _flash_messages(state, q), "max_tokens": 1, "temperature": 0,
+                           "logprobs": True, "top_logprobs": 20}).encode()
+        req = urllib.request.Request(url + "/v1/chat/completions", data=body, headers=_headers())  # noqa: S310
+        for attempt in range(3):
+            try:
+                with urllib.request.urlopen(req, timeout=timeout) as r:  # noqa: S310
+                    d = json.loads(r.read().decode())
+                break
+            except TimeoutError:
+                STATS["timeouts"] += 1
+                if attempt == 2:
+                    raise
+        us = d.get("usage") or {}
+        _usage(model, us.get("prompt_tokens"), us.get("completion_tokens"))
+        try:
+            top = {}
+            for x in d["choices"][0]["logprobs"]["content"][0]["top_logprobs"]:
+                tk = str(x["token"]).strip()
+                top[tk] = max(top.get(tk, -1e9), float(x["logprob"]))
+        except (KeyError, IndexError, TypeError, ValueError, AttributeError):
+            raise RuntimeError(_scrub(f"decision model gave no logprobs for {k}: {json.dumps(d)[:200]}")) from None
+        la, lb = top.get("A", -50.0), top.get("B", -50.0)
+        m = max(la, lb)
+        out[k] = math.exp(lb - m) / (math.exp(la - m) + math.exp(lb - m))
+    return out, (time.time() - t) * 1000
+
+
 def _usage(model, tin, tout):
     """Tokens of one decision-model call -> the monitoring page's token chart (aiusage, step "correlation")."""
     try:
@@ -160,8 +242,10 @@ def ask(state, questions, url=None, timeout=TIMEOUT):
     url = _loopback(url or cfg["url"], cfg["url"])
     if _is_so(cfg["model"]):
         return _so_ask(state, questions, url, timeout, cfg["model"])
+    if _is_flash(cfg["model"]):
+        return _flash_ask(state, questions, url, timeout, cfg["model"])
     body = json.dumps({"model": cfg["model"], "state": state, "questions": {k: {"type": "noul", "instructions": q} for k, q in questions.items()}}).encode()
-    req = urllib.request.Request(url + "/v1/systemone", data=body, headers={"Content-Type": "application/json"})  # noqa: S310
+    req = urllib.request.Request(url + "/v1/systemone", data=body, headers=_headers())  # noqa: S310
     t = time.time()
     for attempt in range(3):  # llama-server occasionally never answers one request (seen under load): retry it, never stall the pass
         try:
@@ -180,14 +264,15 @@ def ask(state, questions, url=None, timeout=TIMEOUT):
     for k in questions:
         v = (ans.get(k) or {}).get("noul")
         if not isinstance(v, (int, float)):
-            raise RuntimeError(f"decision model gave no answer for {k}: {json.dumps(d)[:200]}")
+            raise RuntimeError(_scrub(f"decision model gave no answer for {k}: {json.dumps(d)[:200]}"))
         out[k] = float(v)
     return out, ms
 
 
 def healthy(url=None):
     try:
-        with urllib.request.urlopen((url or config()["url"]) + "/health", timeout=3) as r:  # noqa: S310
+        req = urllib.request.Request(_loopback(url or config()["url"]) + "/health", headers=_headers(False))  # noqa: S310
+        with urllib.request.urlopen(req, timeout=3) as r:  # noqa: S310
             body = r.read().decode().strip()
             if not body:  # SGLang (Patapsco backend): an empty 200 means healthy
                 return r.status == 200

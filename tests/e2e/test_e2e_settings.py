@@ -746,7 +746,7 @@ class SettingsAudit(Base):
         hit = next(r for r in rows if is_post(r, "/api/config/review-schedule"))
         self.assertEqual(hit["user"]["roles"], ["admin"])
         self.assertEqual(hit["event"]["action"], "config.review-schedule")
-        self.assertEqual(hit["netmon"]["params"]["hours"], 9)
+        self.assertEqual(hit["syn"]["params"]["hours"], 9)
 
     def test_secrets_redacted(self):
         """API keys sent to integration and provider settings never appear in the audit log, saved or rejected.
@@ -761,9 +761,9 @@ class SettingsAudit(Base):
         hit, rows = audit_wait(lambda r: is_post(r, "/api/config/integrations/unifi", outcome="failure"))
         self.assertTrue(hit, f"no audit entry for the rejected save; {len(rows)} spooled")
         for p in ("/api/config/integrations/elasticsearch", "/api/config/integrations/opencti", "/api/llm/providers"):
-            h, _ = audit_wait(lambda r, p=p: is_post(r, p) and (r.get("netmon") or {}).get("params", {}).get("api_key") == "[redacted]")
+            h, _ = audit_wait(lambda r, p=p: is_post(r, p) and (r.get("syn") or {}).get("params", {}).get("api_key") == "[redacted]")
             self.assertTrue(h, p)
-        self.assertEqual(hit[-1]["netmon"]["params"]["api_key"], "[redacted]")
+        self.assertEqual(hit[-1]["syn"]["params"]["api_key"], "[redacted]")
         blob = json.dumps(audit_rows())
         for k in (k1, k2, k3, k4):
             self.assertNotIn(k, blob)

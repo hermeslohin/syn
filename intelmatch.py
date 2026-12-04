@@ -154,6 +154,19 @@ def strong(ev):
         return False
 
 
+def snapshot(ev):
+    """The strong threat intel (listed domains, file hashes) an event shows now -> {feeds, score} or None: saved with a person's
+    verdict so a later new feed or higher score re-arms the event (corr_llm.ti_hold)."""
+    try:
+        hs = [h for h in hits(ev) if h["kind"] in ("hash", "dns")] if ev else []
+    except Exception:  # noqa: BLE001
+        return None
+    if not hs:
+        return None
+    sc = [h["score"] for h in hs if isinstance(h.get("score"), (int, float))]
+    return {"feeds": sorted({f for h in hs for f in h["feeds"]}), "score": max(sc) if sc else None}
+
+
 def sig(ev):
     """Short digest of the event's hits ('' when none): part of the review signature, so a new hit re-reviews it."""
     hs = sorted(f"{h['kind']}:{str(h['matched']).lower()}:{','.join(h['feeds'])}" for h in (hits(ev) if ev else []))

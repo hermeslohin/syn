@@ -102,7 +102,7 @@ def check_snapshot(raw, analysis):
                        f"({SITE.get('admin_workstations')}) with a UniFi firewall rule, use key-only auth, then add that source to the network-policy allow list (More → Settings).")
                 cat = "Security suggestion"
             else:
-                fix = (f"Cross-zone flow not covered by policy. If expected, add an allow entry to netmon the network policy (More → Settings) "
+                fix = (f"Cross-zone flow not covered by policy. If expected, add an allow entry to the network policy (More → Settings) "
                        f"(src → {dst} {dport}); otherwise block it in UniFi zone firewall.")
                 cat = "Misconfiguration"
             add(f"seg|{dkey}|{dst}|{dport}", "analysis", f.get("severity", "low"), cat,
@@ -176,7 +176,7 @@ def check_snapshot(raw, analysis):
         add("sensor|ingest-lag", "raw", "high" if worst > 4 * 3600 else "medium", "Misconfiguration",
             "Log pipeline backlog: events reach Elasticsearch late", host="securityonion",
             fix="Logstash / the SO ingest pipeline can't keep up: check the Redis/Kafka queue depth and Logstash pipeline workers & batch size "
-                "on the manager, and Elasticsearch indexing pressure / heap. netmon collects by arrival time, so late events are still "
+                "on the manager, and Elasticsearch indexing pressure / heap. Syn collects by arrival time, so late events are still "
                 "checked when they arrive; alerts for them are delayed by the lag.",
             evidence="; ".join(f"{k}: median {(v.get('p50_s') or 0) / 3600:.1f} h, p99 {(v.get('p99_s') or 0) / 3600:.1f} h, "
                                f"{v.get('late', 0)}/{v.get('n', 0)} events >30 min late" for k, v in sorted(lag.items())))

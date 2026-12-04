@@ -128,15 +128,29 @@ def fleet_agents():
     return out
 
 
+def fleet_names():
+    """Fleet agent id -> host name as Fleet registered it (empty on error)."""
+    try:
+        fr = q(".fleet-agents", {"size": 200, "_source": ["local_metadata.host.hostname"]})
+        return {h["_id"]: h["_source"]["local_metadata"]["host"]["hostname"] for h in fr["hits"]["hits"]}
+    except Exception:
+        return {}
+
+
+def real_host(name, agent_id, fname):
+    """Host name for a row: a garbled host.name (macOS agents report mojibake now and then) is replaced by the Fleet
+    name of the same agent; None when it stays garbled, so the row is dropped rather than shown as a junk host."""
+    if not garbled(name):
+        return hn(name)
+    fixed = fname.get(agent_id or "")
+    return hn(fixed) if fixed and not garbled(fixed) else None
+
+
 def defend_policy():
     r = q("metrics-endpoint.policy-default", {"size": 50, "sort": [{"@timestamp": "desc"}], "collapse": {"field": "agent.id"},
                                               "query": rng(24 * 60 * 3)})
     # macOS Endpoint reports a drifting/garbled host.name (same agent.id) - name rows from the Fleet registry instead
-    try:
-        fr = q(".fleet-agents", {"size": 200, "_source": ["local_metadata.host.hostname"]})
-        fname = {h["_id"]: h["_source"]["local_metadata"]["host"]["hostname"] for h in fr["hits"]["hits"]}
-    except Exception:
-        fname = {}
+    fname = fleet_names()
     out = []
     for h in r["hits"]["hits"]:
         s = h["_source"]
@@ -288,7 +302,7 @@ def net_events(minutes, cap=10000):
                       "source.ip", "source.port", "destination.ip", "destination.port", "network.transport",
                       "network.direction", "dns.question.name", "dns.resolved_ip", "network.community_id",
                       "process.entity_id"]})
-    # Interpreters running our own trusted scripts (e.g. /usr/bin/python3 collect.py in the netmon folder) are
+    # Interpreters running our own trusted scripts (e.g. /usr/bin/python3 collect.py in the Syn folder) are
     # attributed via the process start event (cwd/args), since network events carry no args.
     tdirs = POLICY.get("trusted_script_dirs", [])
     self_ents = set()
@@ -464,6 +478,8 @@ def syslog(minutes):
                   "aggs": {"h": {"terms": {"field": "host.name", "size": 20}, "aggs": {
                       "first": {"min": {"field": "@timestamp"}}, "last": {"max": {"field": "@timestamp"}}}}}})
         for b in B(r["aggregations"]["h"]):
+            if garbled(b["key"]):  # junk host name from a macOS agent: no finding under a name nobody can act on
+                continue
             samples = [x["_source"]["message"] for x in r["hits"]["hits"] if x["_source"]["host"]["name"] == b["key"]]
             ifs = collections.Counter(m for s in samples for m in re.findall(r"\b(eno\d+|enp\w+|eth\d+|ens\w+|vnet\d+|sd[a-z]\d*|nvme\w+|dm-\d+)\b", s)[:1])
             out.setdefault(hn(b["key"]), {})[name] = {"count": b["doc_count"], "first": b["first"].get("value_as_string"),
@@ -474,16 +490,27 @@ def syslog(minutes):
 
 def telemetry(minutes):
     """Last event per host per source, and volume vs the previous equal window (silent host = possible tamper/outage)."""
-    out = {}
+    out, fname = {}, None
     for ix in ["logs-system.syslog-default", "logs-system.auth-default", "logs-endpoint.events.process-default",
                "logs-elastic_agent-default"]:
         r = q(ix, {"size": 0, "query": rng(minutes * 2), "aggs": {"h": {"terms": {"field": "host.name", "size": 30}, "aggs": {
             "last": {"max": {"field": "@timestamp"}},
-            "now": {"filter": rng(minutes)}}}}})
+            "now": {"filter": rng(minutes)},
+            "a": {"terms": {"field": "agent.id", "size": 1}}}}}})
+        src = ix.replace("logs-", "").replace("-default", "")
         for b in B(r["aggregations"]["h"]):
+            if garbled(b["key"]) and fname is None:
+                fname = fleet_names()
+            host = real_host(b["key"], next((a["key"] for a in B(b.get("a") or {})), None), fname or {})
+            if not host:
+                continue
             prev = b["doc_count"] - b["now"]["doc_count"]
-            out.setdefault(hn(b["key"]), {})[ix.replace("logs-", "").replace("-default", "")] = {
-                "last": b["last"].get("value_as_string"), "count": b["now"]["doc_count"], "prev_window": prev}
+            cur = {"last": b["last"].get("value_as_string"), "count": b["now"]["doc_count"], "prev_window": prev}
+            old = out.setdefault(host, {}).get(src)
+            if old:  # the same agent under its garbled and its real name: one host
+                cur = {"last": max(filter(None, (old["last"], cur["last"])), default=None),
+                       "count": old["count"] + cur["count"], "prev_window": old["prev_window"] + cur["prev_window"]}
+            out[host][src] = cur
     return out
 
 

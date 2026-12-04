@@ -589,6 +589,22 @@ class RelatedDetailTest(_Fresh):
         for k in ("by_event", "events", "decisions", "fires_since", "inputs_since"):
             self.assertIn(k, d)
 
+    def test_detail_related_rows_carry_their_time_span(self):
+        """Each related event in the event window carries when it happened (first..last over its merged variants).
+        REQ: OE-12
+        """
+        corr_llm.decision_inputs_since = lambda: None
+        eventstore.upsert({BEACON_1: ev("finding", "b1", t0=0, t1=100), GW: ev("gw", "gateway", "high", t0=500, t1=900)}, "s1")
+        with corr_llm._db() as c:
+            c.execute("INSERT INTO verdicts (pair, related, confidence, reason, model, ts) VALUES (?,?,?,?,?,?)",
+                      (corr_llm.pair(BEACON_1, GW), 1, 0.9, "same host", "m", 10))
+        d = eventstore.detail(BEACON_1)
+        row = d["by_event"][BEACON_1][0]
+        self.assertEqual(row["id"], GW)
+        self.assertEqual(row["span"], [500, 900])
+        self.assertNotIn("vids", row)
+        self.assertIn("et0", d["events"][GW])
+
     def test_detail_of_unknown_event_is_empty(self):
         """An event id that is not stored gives an empty detail, not an error.
         REQ: OE-12

@@ -1,7 +1,7 @@
 #!/bin/bash
 # Weekly: rebuild the dashboard container with every library updated, save it as a new version, deploy it with
 # automatic rollback, run the security scan, and raise any issues as in-app notifications + Software vulnerabilities.
-# Run by the netmon scheduler (no LLM). Prints a short summary (logs/weekly.log); alerts go out via the dashboard's push.
+# Run by the Syn scheduler (no LLM). Prints a short summary (logs/weekly.log); alerts go out via the dashboard's push.
 set -u
 NM=$(cd "$(dirname "$0")" && pwd); D=$NM/dashboard; LOG=$NM/baseline/rebuild.log
 site() { /usr/bin/python3 -c "import sys; sys.path.insert(0, '$NM'); import site_cfg; print(site_cfg.get('$1') or '')"; }

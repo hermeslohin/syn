@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Extra collectors for netmon (imported by collect.py and watch.py). All ES queries are read-only.
+"""Extra collectors for Syn (imported by collect.py and watch.py). All ES queries are read-only.
 
 threat_intel()        - DNS names / SNI / outbound + inbound IPs vs abuse.ch, Spamhaus DROP, ET, CINS feeds;
                         RDAP registration age for rare domains (cached).

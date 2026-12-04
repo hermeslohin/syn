@@ -36,9 +36,9 @@
   };
   const when = (v) => (v ? ft(v) : "");
   // when the activity happened: Elasticsearch record time (et0/et1, epoch s); events with no record behind them
-  // (status / inventory findings, or not looked up yet) fall back to when netmon saw them, marked as such
-  const occ = (et, seen) => (et ? `<span title="When it happened (Elasticsearch record time)${seen ? "; netmon saw it " + ft(seen) : ""}">${ft(new Date(et * 1000).toISOString())}</span>`
-    : seen ? `<span class="muted" title="No Elasticsearch record behind this event (status / inventory finding), or not looked up yet: this is when netmon saw it">${ft(seen)} <span class="small">(seen)</span></span>` : "");
+  // (status / inventory findings, or not looked up yet) fall back to when Syn saw them, marked as such
+  const occ = (et, seen) => (et ? `<span title="When it happened (Elasticsearch record time)${seen ? "; Syn saw it " + ft(seen) : ""}">${ft(new Date(et * 1000).toISOString())}</span>`
+    : seen ? `<span class="muted" title="No Elasticsearch record behind this event (status / inventory finding), or not looked up yet: this is when Syn saw it">${ft(seen)} <span class="small">(seen)</span></span>` : "");
   const occSpan = (a, b) => { if (!a) return ""; const A = ft(new Date(a * 1000).toISOString()), B = b ? ft(new Date(b * 1000).toISOString()) : A; return A === B ? A : `${A} – ${B}`; };
 
   const ackCell = (x) => {
@@ -111,7 +111,9 @@
       const r = win ? { ...r0, llm_artifacts: (r0.llm_artifacts || []).filter((a) => inW(a.at)) } : r0;
       if (win && !r.llm_artifacts.length && !(r0.llm_ats || []).some(inW)) continue;
       const o = byId.get(r.id);
-      if (!o || (r.llm === "yes" && (o.llm !== "yes" || (r.llm_conf || 0) > (o.llm_conf || 0)))) byId.set(r.id, { ...r, llm_artifacts: [...(o?.llm_artifacts || []), ...(r.llm_artifacts || [])] });
+      const sp = o?.span && r.span ? [Math.min(o.span[0], r.span[0]), Math.max(o.span[1], r.span[1])] : r.span || o?.span || null;
+      if (o) o.span = sp;
+      if (!o || (r.llm === "yes" && (o.llm !== "yes" || (r.llm_conf || 0) > (o.llm_conf || 0)))) byId.set(r.id, { ...r, span: sp, llm_artifacts: [...(o?.llm_artifacts || []), ...(r.llm_artifacts || [])] });
       else o.llm_artifacts = [...(o.llm_artifacts || []), ...(r.llm_artifacts || [])]; }
     const rel = [...byId.values()].sort((a, b) => (b.llm === "yes") - (a.llm === "yes") || (b.llm_conf || 0) - (a.llm_conf || 0));
     const own = U.ipArts ? eids.flatMap((e) => U.ipArts(EV[e] || {}, [])) : [];  // artifacts read from the event itself
@@ -119,7 +121,9 @@
     for (const a of [...own, ...rel.flatMap((r) => r.llm_artifacts || [])]) { const k = a.kind + ":" + a.value; if (seenA.has(k)) continue; seenA.add(k); (a.kind === "query" ? qs : a.kind === "web" ? webs : arts).push(a); }
     const relHtml = rel.length ? rel.map((r) => { const e = EV[r.id] || { label: r.id, type: "", link: "" };
       const conf = r.llm === "yes" ? `<span class="rel-ai yes" title="Confirmed link (confidence ${Math.round((r.llm_conf || 0) * 100)}%)">✓ ${Math.round((r.llm_conf || 0) * 100)}%</span>` : `<span class="rel-ai pend">pending</span>`;
-      return `<div class="oe-rel"><span class="rel-l">${esc(e.label.length > 140 ? e.label.slice(0, 138) + "…" : e.label)}</span>
+      const sp = r.span || (e.et0 || e.t0 ? [e.et0 || e.t0, e.et1 || e.t1 || e.et0 || e.t0] : null);
+      const tm = sp ? `<span class="rel-time small muted" title="When it happened (Elasticsearch record times when known, else the event's own time)">🕒 ${esc(occSpan(sp[0], sp[1]))}</span>` : (e.type === "vuln" ? `<span class="rel-time small muted">🕒 ongoing (no event time)</span>` : "");
+      return `<div class="oe-rel"><span class="rel-l">${esc(e.label.length > 140 ? e.label.slice(0, 138) + "…" : e.label)}</span>${tm}
         <span class="rel-tags"><span class="badge">${esc(e.type || "")}</span> ${conf}${e.link ? ` <a class="small" href="${esc(e.link)}" title="Open this event's source page">open ↗</a>` : ""}${r.variants > 1 ? ` <span class="small muted">${Number(r.variants)} occurrences</span>` : ""}</span>
         ${r.llm_reason ? `<span class="rel-why small">${esc(r.llm_reason)}</span>` : ""}</div>`; }).join("") : `<div class="small muted">${win ? "None linked during this firing." : "None yet - the event reviewer adds them as it links events."}</div>`;
     return `<details class="oe-det oe-sub"${openRel ? " open" : ""}><summary>${rel.length} related event${rel.length === 1 ? "" : "s"}</summary>${rel.length ? `<div class="rel-story">${relHtml}</div>` : relHtml}</details>
@@ -138,7 +142,7 @@
     else D = ["decision", "review"].map((s) => D.find((r) => r.stage === s)).filter(Boolean);
     const n = new Set(D.flatMap((r) => (r.inputs || []).filter((x) => x.sent).map((x) => x.id))).size;
     if (win && !D.length && d.inputs_since && win[1] <= d.inputs_since)
-      return `<details class="oe-det oe-sub"><summary>Events passed in to the AI determination: not recorded</summary><div class="small muted" style="padding:4px 14px">netmon has recorded them since ${esc(new Date(d.inputs_since * 1000).toLocaleString())}; this firing is older.</div></details>`;
+      return `<details class="oe-det oe-sub"><summary>Events passed in to the AI determination: not recorded</summary><div class="small muted" style="padding:4px 14px">Syn has recorded them since ${esc(new Date(d.inputs_since * 1000).toLocaleString())}; this firing is older.</div></details>`;
     return `<details class="oe-det oe-sub"><summary>${n} event${n === 1 ? "" : "s"} passed in to the AI determination${D.length > 1 ? "s" : ""}</summary>
       ${U.inputsHtml(D, d.events || {}, { empty: win ? "No AI determination made during this firing." : "No AI determination recorded yet." })}</details>`;
   }
@@ -157,8 +161,8 @@
     const vHtml = nv > 1 ? `<div class="oe-variants small"><div class="muted">${nv} variants - same condition, different numbers in the text. Click one to show only its firings (click again for all):</div>${vids.map((e) => {
       const o = (d.occurrences || []).find((q) => q.eid === e) || {}, cnt = F.filter((f) => f.eid === e).length;
       return `<button type="button" class="oe-vchip" data-v="${esc(e)}"><span class="oe-var">variant ${vi(e)}/${nv}</span> ${esc(o.label || e)} <span class="muted">· ${cnt} firing${cnt === 1 ? "" : "s"}, last ${o.et1 ? occSpan(o.et1) : when(o.last_seen) + " (seen)"}</span></button>`; }).join("")}</div>` : "";
-    return vHtml + (F.length ? F.map((f, i) => `<div class="oe-fire" data-v="${esc(f.eid)}"><div class="oe-fire-h"><b title="When it happened (Elasticsearch record times in this firing's window)">${f.et0 ? occSpan(f.et0, f.et1) : `<span class="muted" title="No Elasticsearch record found for this firing (or not looked up yet): when netmon saw it">${when(f.seen)} (seen)</span>`}</b>${nv > 1 ? ` <span class="oe-var" title="Variant ${vi(f.eid)} of ${nv}: same condition, different numbers in the text">variant ${vi(f.eid)}/${nv}</span>` : ""}
-        ${f.et0 ? `<span class="small muted">netmon saw it ${when(f.seen)}</span>` : ""} ${f.sid ? `<span class="small muted">report ${esc(f.sid)}</span>` : ""} ${window.pivotBtn ? pivBtn("fire", { label: f.label, ts: f.t1 ? f.t1 * 1000 : Date.parse(f.seen), ...fireArts(d, f, win.get(f)) }) : ""}</div>
+    return vHtml + (F.length ? F.map((f, i) => `<div class="oe-fire" data-v="${esc(f.eid)}"><div class="oe-fire-h"><b title="When it happened (Elasticsearch record times in this firing's window)">${f.et0 ? occSpan(f.et0, f.et1) : `<span class="muted" title="No Elasticsearch record found for this firing (or not looked up yet): when Syn saw it">${when(f.seen)} (seen)</span>`}</b>${nv > 1 ? ` <span class="oe-var" title="Variant ${vi(f.eid)} of ${nv}: same condition, different numbers in the text">variant ${vi(f.eid)}/${nv}</span>` : ""}
+        ${f.et0 ? `<span class="small muted">Syn saw it ${when(f.seen)}</span>` : ""} ${f.sid ? `<span class="small muted">report ${esc(f.sid)}</span>` : ""} ${window.pivotBtn ? pivBtn("fire", { label: f.label, ts: f.t1 ? f.t1 * 1000 : Date.parse(f.seen), ...fireArts(d, f, win.get(f)) }) : ""}</div>
         <div class="oe-fire-w">${linkifyIps(f.label)}</div>${body(f)}</div>`).join("") : `<div class="empty">No firings: nothing for this event has been seen in Elasticsearch (inventory, vulnerability, gateway and code-scan events are not counted).</div>`)
       + `<div class="small muted" style="margin-top:3px">${note}${earlier ? ` ${earlier} earlier appearance${earlier > 1 ? "s were" : " was"} counted before individual times were kept.` : ""}</div>`;
   }

@@ -4,7 +4,7 @@
 Nothing here runs on a schedule: research starts only when a person clicks Send to research (the dashboard asks the
 host broker, which starts research.py --event; a click that has to wait is started by the scheduler once the running
 research ends). The scheduled review job has its own settings (review_cfg.py).
-Settings live in the netmon store's meta table (key "research_job"):
+Settings live in the Syn store's meta table (key "research_job"):
   provider, model       which AI does the research ("api:<id>" from llm_providers, or "lmstudio")
   max_run_usd           stop a research run when its estimated cost passes this (needs a price for the model; 0 = no cap)
   max_day_usd           no new research once today's research (UTC) cost this much (0 = no cap)

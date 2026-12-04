@@ -35,7 +35,7 @@ Rules 1 and 2 apply to new closures; items closed before are left closed and cou
 """
 import json, os, sys, threading, time
 
-# store.py lives in the netmon root (/netmon in the container); add it before importing it, as server.py does.
+# store.py lives in the Syn root (/netmon in the container); add it before importing it, as server.py does.
 _ROOT = os.environ.get("NETMON_DIR", "/netmon")
 if os.path.isdir(_ROOT) and _ROOT not in sys.path:
     sys.path.append(_ROOT)

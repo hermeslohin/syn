@@ -24,7 +24,7 @@ class WebSearchAuditTest(unittest.TestCase):
         REQ: AUD-06"""
         a = self._log({"search": "cve-2026-1 exploit", "why": "check the signature"},
                       {"results": 2, "urls": [{"url": "https://ex.org/a", "title": "A"}, {"url": "https://ex.org/b", "title": "B"}]}, None, cached=True)
-        self.assertEqual(a.args, ("netmon (event reviewer)", "aireview.websearch"))
+        self.assertEqual(a.args, ("Syn (event reviewer)", "aireview.websearch"))
         k = a.kwargs
         self.assertEqual((k["outcome"], k["target"], k["category"]), ("success", "ev|1", "network"))
         p = k["params"]

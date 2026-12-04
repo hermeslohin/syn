@@ -172,9 +172,52 @@ class Pivot(unittest.TestCase):
             out = corr_llm._ioc_pivot(logw, {"label": "x"})
         self.assertIn("log search failed", out[0])
 
+    def test_ai_indicator_notes_are_not_owner_guidance(self):
+        """REQ: WEB-09 - an AI indicator note reaches the event reviewer only when the events show that artifact, and then as
+        unverified AI research - never under OWNER NOTES ON ARTIFACTS. A person's (or approved) note stays owner guidance."""
+        import kb
+        kb.add_ioc_notes([{"kind": "dns", "value": "unrelated-mined.cc", "src_url": "https://r.example/a"},
+                          {"kind": "dns", "value": "shown-here.cc", "src_url": "https://r.example/a"}], "m")
+        kb.add_host_note({"subject": "art:dns:owner-said.cc"}, "my NAS backup target", "role", author="alice")
+        users = []
+
+        def fake(target, system, user, max_tokens, purpose="", actor="", queries=False, schemas=None, fmts=None):
+            users.append(user)
+            return json.dumps({"decisions": []}), {}, 0
+        anchor = {"type": "ids", "label": "lookup of shown-here.cc and owner-said.cc", "t0": None, "arts": [["dns", "shown-here.cc"]]}
+        with mock.patch.object(corr_llm, "_complete", fake):
+            corr_llm._ask_full({"provider": "lmstudio", "model": "m"}, anchor, [], {})
+        p = users[0]
+        self.assertNotIn("unrelated-mined.cc", p)  # never sent when the events do not show it
+        own, _, ai = p.partition("AI NOTES ON ARTIFACTS")
+        self.assertIn('<artifact_note artifact="dns:owner-said.cc">my NAS backup target', own)
+        self.assertNotIn("shown-here.cc]", own.split("OWNER NOTES ON ARTIFACTS")[-1])
+        self.assertIn('<ai_artifact_note artifact="dns:shown-here.cc">[ioc:dns:shown-here.cc] MALICIOUS', ai)
+
+    def test_list_and_reference_pages_are_not_threat_reports(self):
+        """REQ: WEB-09 - "malicious IP database" lists, reputation pages and forum threads are lookups, and reference /
+        file-sharing / CDN hosts are never indicators."""
+        for u in ("https://ismalicious.com/ip", "https://pulsedive.com/", "https://checkphish.bolster.ai/domain/zillow.com",
+                  "https://www.reddit.com/r/Ubiquiti/comments/x", "https://www.scribd.com/document/1"):
+            self.assertFalse(iocs.threat_like("Malicious IP address database", "", u), u)
+        vals = [a["value"] for a in iocs.extract("C2 `evil-c2.top`; see `cheatsheetseries.owasp.org`, `www.mediafire.com`, `errors.edgesuite.net`", "")]
+        self.assertEqual(vals, ["evil-c2.top"])
+
 
 NODE_FALLBACK = os.path.expanduser(os.environ.get("NETMON_NODE", "~/.hermes/tools/node-26.7.0-linux-arm64/bin/node"))
 NODE = shutil.which("node") or (NODE_FALLBACK if os.path.exists(NODE_FALLBACK) else None)
+
+
+class NoteExpiryGroups(unittest.TestCase):
+    def test_grouped_entry_expires_with_its_last_note(self):
+        """REQ: WEB-09 - an IP / domain / certificate row counts down to its last note's expiry (it is deleted then)."""
+        import kb
+        self.assertEqual(kb._grp_expires([{"expires": 100.0}, {"expires": 300.0}]), 300.0)
+        self.assertIsNone(kb._grp_expires([{"expires": None}]))  # expiry off
+        kb.add_ioc_notes([{"kind": "dns", "value": "loader-example.cc", "src_url": "https://r.example/a"}], "m")
+        row = next(r for r in kb.dns_notes() if r["domain"] == "loader-example.cc")
+        self.assertEqual(row["expires"], row["notes"][0]["expires"])
+        self.assertGreater(row["expires"], __import__("time").time() + 86400)
 
 
 @unittest.skipUnless(NODE, "node not available")

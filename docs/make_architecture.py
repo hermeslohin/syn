@@ -1,6 +1,6 @@
 """Regenerate with: python3 docs/make_architecture.py
 
-Generate docs/architecture.svg (netmon architecture) in the architecture-diagram skill's design system."""
+Generate docs/architecture.svg (Syn architecture) in the architecture-diagram skill's design system."""
 from html import escape as E
 
 W, H = 1300, 1370
@@ -77,7 +77,7 @@ node("ep", 50, 100, 320, 84, "back", "Endpoints · Elastic Agent", ["Elastic Def
 node("fleet", 50, 206, 170, 60, "back", "Fleet Server", ["agent enrollment", "+ policy"])
 node("kube", 230, 206, 140, 60, "back", "Kubernetes", ["one or more clusters", "logs → Elasticsearch"], "K8S")
 node("sensor", 56, 312, 308, 70, "sec", "Network sensor", ["Suricata IDS · Zeek · PCAP", "mirrors all LAN traffic"], "NSM")
-node("es", 56, 430, 308, 120, "db", "Elasticsearch", ["IDS alerts · Zeek conn/dns/tls/files", "endpoint events · osquery results", "detection-rule hits", "read-only API key for netmon", "audit log: logs-netmon (append + read)"], "SIEM")
+node("es", 56, 430, 308, 120, "db", "Elasticsearch", ["IDS alerts · Zeek conn/dns/tls/files", "endpoint events · osquery results", "detection-rule hits", "read-only API key for Syn", "audit log: logs-syn (append + read)"], "SIEM")
 node("unifi", 50, 600, 320, 70, "sec", "UniFi gateway", ["IDS/IPS · firewall · traffic flows", "admin audit · client inventory"], "EDGE")
 node("octi", 50, 690, 250, 100, "sec", "OpenCTI", ["threat-intel platform (optional)", "abuse.ch · OTX · CISA KEV · MITRE", "DShield · IPsum · Feodo · Spamhaus", "indicators · sightings · incidents"], "CTI")
 
@@ -87,10 +87,10 @@ node("sched", 626, 100, 140, 76, "back", "scheduler.py", ["systemd user unit", "
 node("broker", 782, 100, 138, 76, "bus", "host_broker.py", ["loopback · bearer key", "/range · /esquery"], "BROKER")
 node("watch", 460, 226, 222, 82, "back", "watch.py", ["urgent watcher (no LLM)", "devices · IDS · hosts · admin logins"], "EVERY 15 MIN")
 node("nightly", 698, 226, 222, 82, "back", "Review job (review.py)", ["collect → analyze → event reviewer", "copies earlier notes"], "EVERY N MIN")
-node("db", 460, 348, 222, 76, "db", "netmon data", ["SQLite (WAL) · alerts · baselines", "snapshots · settings · open events"])
-node("dash", 460, 464, 460, 104, "front", "netmon dashboard  (Docker · HTTPS)", ["Risk · Fix list · Lateral map + admin access · ATT&CK", "event correlation (LLM-reviewed, cited look-ups) · drill-down", "Web Push urgent notifications · per-user device subscriptions", "audit log: every user action + AI conversation"], "WEB APP")
-node("mcp", 460, 608, 222, 76, "bus", "netmon data tools", ["netmon_mcp.py · read-only", "also a stdio MCP server"], "READ-ONLY")
-node("chatp", 698, 608, 222, 76, "ai", "Ask AI chat", ["chat.py in the dashboard", "tools: web + netmon only"], "ASK AI")
+node("db", 460, 348, 222, 76, "db", "Syn data", ["SQLite (WAL) · alerts · baselines", "snapshots · settings · open events"])
+node("dash", 460, 464, 460, 104, "front", "Syn dashboard  (Docker · HTTPS)", ["Risk · Fix list · Lateral map + admin access · ATT&CK", "event correlation (LLM-reviewed, cited look-ups) · drill-down", "Web Push urgent notifications · per-user device subscriptions", "audit log: every user action + AI conversation"], "WEB APP")
+node("mcp", 460, 608, 222, 76, "bus", "Syn data tools", ["netmon_mcp.py · read-only", "also a stdio MCP server"], "READ-ONLY")
+node("chatp", 698, 608, 222, 76, "ai", "Ask AI chat", ["chat.py in the dashboard", "tools: web + Syn only"], "ASK AI")
 node("ship", 460, 716, 460, 64, "sec", "ship.sh · weekly_rebuild.sh", ["weekly rebuild + scans: Semgrep · Bandit · ESLint · Trivy · Gitleaks · ZAP", "sensitive-data guard before every push"], "GATE")
 
 # ---------------- cloud
@@ -105,7 +105,7 @@ arrow(anchor("ep", "b"), anchor("fleet", "t"), "#34d399", "enroll / policy", ldy
 arrows.append('<path d="M50,160 C10,200 10,470 56,490" fill="none" stroke="#34d399" stroke-width="1.5" marker-end="url(#ah-34d399)"/>')
 arrows.append('<rect x="2" y="318" width="34" height="40" fill="#020617" opacity="0.9"/><text x="19" y="332" text-anchor="middle" fill="#34d399" font-size="9">events</text><text x="19" y="346" text-anchor="middle" fill="#34d399" font-size="9">via</text><text x="19" y="358" text-anchor="middle" fill="#34d399" font-size="9">Fleet</text>')
 arrow(anchor("sensor", "b"), anchor("es", "t"), "#fb7185", "alerts + logs", ldy=4)
-# OpenCTI <-> netmon: opencti.py (scheduler, 15 min) pulls indicators into the local intel lists the watcher matches;
+# OpenCTI <-> Syn: opencti.py (scheduler, 15 min) pulls indicators into the local intel lists the watcher matches;
 # the watcher reports matches back as sightings (incidents optional). Drawn first so the labels in the gap mask it.
 arrows.append('<path d="M300,740 L424,740 L424,282 L460,282" fill="none" stroke="#fb7185" stroke-width="1.5" marker-start="url(#ah-fb7185)" marker-end="url(#ah-fb7185)"/>')
 lab2(424, 700, "#fb7185", "indicators", "sightings")
@@ -145,7 +145,7 @@ lab2(960, 726, "#94a3b8", "scanned", "push")
 # local LLM <-> dashboard: correlation review, optional (left edge of the monitoring host column)
 arrows.append('<path d="M470,176 L440,176 L440,500 L460,500" fill="none" stroke="#e879f9" stroke-width="1.5" stroke-dasharray="3,3" marker-start="url(#ah-e879f9)" marker-end="url(#ah-e879f9)"/>')
 lab2(440, 420, "#e879f9", "event", "review")
-# Ask AI: dashboard chat -> read-only netmon tools -> netmon data; chat model = the chosen AI provider
+# Ask AI: dashboard chat -> read-only Syn tools -> Syn data; chat model = the chosen AI provider
 arrow((809, 568), (809, 608), "#e879f9", "Ask AI", ldy=4)
 arrow(anchor("chatp", "l"), anchor("mcp", "r"), "#fb923c", "tools", ldy=-6)
 arrows.append('<path d="M460,410 L450,410 L450,646 L460,646" fill="none" stroke="#a78bfa" stroke-width="1.6" marker-end="url(#ah-a78bfa)"/>')
@@ -162,7 +162,7 @@ lab2(974, 572, "#fbbf24", "web", "search")
 arrows.append('<path d="M920,486 L966,486 L966,400 L1000,400" fill="none" stroke="#fbbf24" stroke-width="1.5" stroke-dasharray="6,3" marker-end="url(#ah-fbbf24)"/>')
 lab2(966, 462, "#fbbf24", "reviewer", "web")
 
-# audit log: dashboard -> Elasticsearch logs-netmon (own create_doc + read key; spools locally while ES is down)
+# audit log: dashboard -> Elasticsearch logs-syn (own create_doc + read key; spools locally while ES is down)
 arrows.append('<path d="M460,552 L364,536" fill="none" stroke="#a78bfa" stroke-width="1.6" stroke-dasharray="2,2" marker-end="url(#ah-a78bfa)"/>')
 lab2(402, 562, "#a78bfa", "audit", "log")
 
@@ -177,18 +177,18 @@ for i, (c, t) in enumerate(legend):
     out_leg.append(f'<rect x="{x}" y="{y - 9}" width="12" height="12" rx="2" fill="none" stroke="{c}" stroke-width="1.5"/><text x="{x + 20}" y="{y + 1}" fill="#94a3b8" font-size="10">{E(t)}</text>')
 out_leg.append(f'<line x1="720" y1="{ly + 18}" x2="760" y2="{ly + 18}" stroke="#94a3b8" stroke-width="1.5"/><text x="768" y="{ly + 22}" fill="#94a3b8" font-size="10">request / data flow</text>')
 out_leg.append(f'<line x1="720" y1="{ly + 38}" x2="760" y2="{ly + 38}" stroke="#94a3b8" stroke-width="1.5" stroke-dasharray="6,3"/><text x="768" y="{ly + 42}" fill="#94a3b8" font-size="10">via internet / cloud</text>')
-notes = ["Elasticsearch is queried read-only; the one write is the dashboard's append-only audit log (index logs-netmon). netmon never changes UniFi or the network.",
+notes = ["Elasticsearch is queried read-only; the one write is the dashboard's append-only audit log (index logs-syn). Syn never changes UniFi or the network.",
          "Review job (at least once per event window, default 5 min): collect everything since the last run + one window, analyze, and an event reviewer that copies similar earlier notes (marked as copied) or leaves events queued. Events are researched by the model only when a person clicks Send to research.",
          "Every event window (default 5 min): deterministic watcher (the Elasticsearch pull) → alerts table → Web Push to subscribed users. Nothing is posted to chat.",
-         "Ask AI: dashboard chat with the chosen model; only web search/fetch + read-only netmon tools (no terminal/files/memory).",
+         "Ask AI: dashboard chat with the chosen model; only web search/fetch + read-only Syn tools (no terminal/files/memory).",
          "Host broker: the dashboard has no Elasticsearch key; time-range collection and event reviewer look-ups go through host_broker.py.",
          "Correlation: the script proposes links, review limits filter them, the decision model (System One API) decides links only, live; once a correlated group settles (one event window after its newest event) the event reviewer labels the whole group in one call (Pending review until then); a person's verdict outweighs its label.",
-         "Event reviewer look-ups first: a planning call picks Elasticsearch searches (via the broker, max 3) and web look-ups (Firecrawl; ipinfo.io for IPs),",
+         "Event reviewer look-ups first: a planning call (the reviewer, or an optional small Elasticsearch planner model) picks Elasticsearch searches (via the broker, max 3) and web look-ups (Firecrawl; ipinfo.io for IPs),",
          "   then it decides with the results and cites pages as [W1] links (Open events, classification pop-up). Re-reviews reuse results for 6 h; web cache 7 days.",
-         "Local models (optional): any OpenAI-compatible server for the event reviewer, any System One server on loopback for the decision model; host service, Kubernetes or another server, all interchangeable with cloud APIs.",
+         "Local models (optional): any OpenAI-compatible server for the event reviewer and the Elasticsearch planner, any System One server on loopback for the decision model; host service, Kubernetes or another server, all interchangeable with cloud APIs.",
          "Kubernetes (optional, one or more clusters): container logs, events and API metrics reach Elasticsearch via Elastic Agent; a read-only account per cluster gives CIS checks, the map and image CVEs.",
          "OpenCTI (optional, on the LAN): opencti.py pulls scored indicators every 15 min into local intel lists; the watcher matches them and reports sightings back; the event reviewer sees the matches.",
-         "Audit log: every user action and every app ↔ LLM conversation (prompt, answer, model, tokens) → logs-netmon; More → Audit log (admins)."]
+         "Audit log: every user action and every app ↔ LLM conversation (prompt, answer, model, tokens) → logs-syn; More → Audit log (admins)."]
 for i, t in enumerate(notes):
     out_leg.append(f'<text x="20" y="{ly + 92 + i * 16}" fill="#64748b" font-size="10">• {E(t)}</text>')
 
@@ -199,8 +199,8 @@ reqs = [
     ("ai", "Event reviewer", "local server or API", ["OpenAI Chat Completions or", "  Anthropic Messages API", "local: json_schema structured", "  output · temperature 0 · /v1/models", "tool calling (review job)", "instruct model · ctx >= 32k", "fast: called continuously"]),
     ("ai", "Research · Ask AI", "API or local", ["same APIs + tool / function", "  calling (OpenAI Responses ok)", "reasoning-capable model", "  for event research", "ctx >= 128k recommended", "$ + token caps per run / day"]),
     ("ai", "Decision model", "loopback only", ["System One decision API:", "  POST /v1/systemone", "  GET /health", "server must compute logits", "clef 27B ~17 GB · flash ~6 GB", "ctx >= 8k per slot", "batch >= 4096 tokens"]),
-    ("db", "Data sources", "read-only", ["Elasticsearch 8.x REST _search", "key: read on logs-*", "audit key: create_doc + read", "  on logs-netmon", "Suricata EVE + Zeek logs", "Elastic Agent: Defend, osquery", "opt: UniFi API · OpenCTI token", "opt: k8s read-only SA token"]),
-    ("back", "Monitoring host", "runs netmon", ["Linux · systemd user units", "Python 3.10+ (stdlib only)", "Docker / OCI for the dashboard", "GPU / unified memory only", "  for local models", "HTTPS out to enabled services", "browsers: HTTPS + Web Push"]),
+    ("db", "Data sources", "read-only", ["Elasticsearch 8.x REST _search", "key: read on logs-*", "audit key: create_doc + read", "  on logs-syn", "Suricata EVE + Zeek logs", "Elastic Agent: Defend, osquery", "opt: UniFi API · OpenCTI token", "opt: k8s read-only SA token"]),
+    ("back", "Monitoring host", "runs Syn", ["Linux · systemd user units", "Python 3.10+ (stdlib only)", "Docker / OCI for the dashboard", "GPU / unified memory only", "  for local models", "HTTPS out to enabled services", "browsers: HTTPS + Web Push"]),
 ]
 cw, gap = 244, 10
 for i, (kind, title, tag, lines) in enumerate(reqs):
@@ -218,7 +218,7 @@ markers = "".join(f'<marker id="ah-{c}" viewBox="0 0 10 10" refX="9" refY="5" ma
 svg = f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="{W}" height="{H}" font-family="{FONT}">
 <defs><pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse"><path d="M 40 0 L 0 0 0 40" fill="none" stroke="#1e293b" stroke-width="0.5"/></pattern>{markers}</defs>
 <rect width="{W}" height="{H}" fill="#020617"/><rect width="{W}" height="{H}" fill="url(#grid)"/>
-<circle cx="30" cy="34" r="5" fill="#22d3ee"/><text x="44" y="39" fill="#f8fafc" font-size="18" font-weight="700">netmon · home network &amp; endpoint security monitoring</text>
+<circle cx="30" cy="34" r="5" fill="#22d3ee"/><text x="44" y="39" fill="#f8fafc" font-size="18" font-weight="700">Syn · home network &amp; endpoint security monitoring</text>
 <text x="{W - 20}" y="39" text-anchor="end" fill="#64748b" font-size="10">Elasticsearch · Suricata · Zeek · Elastic Agent · OpenAI / Anthropic-compatible LLMs</text>
 {"".join(arrows)}
 {"".join(out)}

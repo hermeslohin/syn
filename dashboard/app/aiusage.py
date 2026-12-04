@@ -6,7 +6,7 @@ so prices entered later apply to the whole history).
 
 Storage: table ai_usage in corr_llm.db, one row per (hour, step, provider, model). Calls are summed in memory and
 written at most every FLUSH_S seconds (the decision model makes thousands of calls a day) and at exit.
-History from before this table existed is filled once from the audit log (Elasticsearch netmon.llm entries), see backfill().
+History from before this table existed is filled once from the audit log (Elasticsearch syn.llm entries), see backfill().
 """
 import atexit
 import os
@@ -96,7 +96,7 @@ def backfill():
                 return 0
             since = c.execute("SELECT v FROM ai_usage_meta WHERE k='live_since'").fetchone()[0]
         import audit
-        body = {"size": 0, "query": {"bool": {"filter": [{"term": {"event.dataset": "netmon.llm"}},
+        body = {"size": 0, "query": {"bool": {"filter": [{"term": {"event.dataset": "syn.llm"}},
                                                           {"terms": {"event.action": ["llm." + p for p in PURPOSE_STEP]}},
                                                           {"range": {"@timestamp": {"gte": f"now-{KEEP_DAYS}d", "lt": int(since * 1000), "format": "epoch_millis"}}}]}},
                 "aggs": {"h": {"date_histogram": {"field": "@timestamp", "fixed_interval": "1h", "min_doc_count": 1},

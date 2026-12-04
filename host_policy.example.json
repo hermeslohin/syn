@@ -216,7 +216,7 @@
   "/home/YOUR_USER/netmon",
   "/home/YOUR_USER/netmon/*"
  ],
- "_doc_trusted_scripts": "trusted_script_dirs: fnmatch globs matched against an interpreter's working directory / script args (from the Defend exec event). Network events of such processes are dropped from host network analysis - netmon's own collectors (feeds, RDAP, UniFi API) otherwise raise 'interpreter opened an Internet connection'.",
+ "_doc_trusted_scripts": "trusted_script_dirs: fnmatch globs matched against an interpreter's working directory / script args (from the Defend exec event). Network events of such processes are dropped from host network analysis - Syn's own collectors (feeds, RDAP, UniFi API) otherwise raise 'interpreter opened an Internet connection'.",
  "_doc_trusted": "trusted_tool_paths: fnmatch globs for known tools installed in hidden dirs (e.g. LM Studio, AI tools). They skip the temp/hidden-path and interpreter-to-Internet rules but are still covered by cmdline, service-parent, new-exec, binary-hash-change, MHR, threat-feed and new-destination rules.",
  "service_parents": [
   "/(httpd|nginx|php-fpm|java|postgres|mysqld)$",
@@ -388,7 +388,7 @@
  "_doc_net_quiet_procs": "Programs whose connections to new destinations are not reported (browsers and updaters talk to constantly changing CDN addresses). Path prefixes. Shells, interpreters and temp-path binaries reaching the internet are still always reported.",
  "_doc_net_interpreter_ok": "Per host: interpreter programs (python, node...) whose internet web traffic is expected on that host, so 'interpreter opened an internet connection' is not raised. Format: host -> list of executable path prefixes. Empty = none expected.",
  "_doc_trusted_tool_paths": "Glob patterns for known tools installed in hidden directories (Hermes, LM Studio...). They skip the temp/hidden-path and interpreter-to-internet rules but are still covered by command-line, new-executable, hash-change and threat-feed rules.",
- "_doc_trusted_script_dirs": "Glob patterns for working directories / script paths of your own automation. Network events from processes running there are dropped from host network analysis, so netmon's own collectors do not raise alerts.",
+ "_doc_trusted_script_dirs": "Glob patterns for working directories / script paths of your own automation. Network events from processes running there are dropped from host network analysis, so Syn's own collectors do not raise alerts.",
  "_doc_service_parents": "Regular expressions for executables of network or AI services (web servers, databases, inference APIs). If such a program starts a shell or downloader (see service_child_suspicious), that is Investigate: the main sign of an exploited service.",
  "_doc_service_child_suspicious": "One regular expression naming child programs that a service should never start: shells, curl/wget, netcat, socat, telnet, base64... Used with service_parents.",
  "_doc_package_managed_prefixes": "Directories whose contents are owned by the OS package manager (/usr/bin, /usr/sbin, /lib...). An executable outside them is 'unmanaged'; a changed file inside them without a package update is suspicious.",

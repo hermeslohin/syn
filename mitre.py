@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""MITRE ATT&CK mapping for netmon (catalog: intel/attack_enterprise.json, built from MITRE's official STIX bundle).
+"""MITRE ATT&CK mapping for Syn (catalog: intel/attack_enterprise.json, built from MITRE's official STIX bundle).
 
 Two relations:
   observed  - behaviour actually seen (IDS alert, host finding, threat-intel hit, beacon...) = possible technique in use
@@ -8,7 +8,7 @@ Two relations:
 Sources and how they are mapped:
   * Suricata alerts      -> the rule's own metadata (rule.metadata.mitre_technique_id), collected by collect_ids()
   * SO detections / Elastic Defend alerts -> their threat.technique.* fields (collect_ids())
-  * everything netmon itself produces (baseline findings, host findings, fix-list issues, UniFi, triage alarms)
+  * everything Syn itself produces (baseline findings, host findings, fix-list issues, UniFi, triage alarms)
     -> the curated RULES table below (regex on a "kind|key|text" string). Edit RULES to tune; run
        `mitre.py check` to validate every ID against the catalog.
 

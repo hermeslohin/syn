@@ -1,5 +1,5 @@
 #!/bin/sh
-# Rebuild and (re)start the netmon dashboard container. Data is mounted read-only.
+# Rebuild and (re)start the Syn dashboard container. Data is mounted read-only.
 #   ./deploy.sh                 build netmon-dashboard:latest from source and run it
 #   IMAGE=<ref> ./deploy.sh     run an existing image (e.g. a weekly version tag) without building
 set -e

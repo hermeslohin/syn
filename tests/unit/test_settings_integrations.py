@@ -276,19 +276,19 @@ class AuditSettings(_Base):
     """Audit section: one concrete index, switch-only posts, reviewer/researcher switches."""
 
     def test_audit_index_one_concrete_name(self):
-        """The audit index must be one concrete name: commas, wildcards and invalid names are refused; blank means logs-netmon.
+        """The audit index must be one concrete name: commas, wildcards and invalid names are refused; blank means logs-syn.
         REQ: SET-09"""
-        self.assertEqual(integrations.audit_index(), "logs-netmon")
-        for bad in ("logs-netmon,other", "logs-*", "*", "a b", "_x", "lo/gs"):
+        self.assertEqual(integrations.audit_index(), "logs-syn")
+        for bad in ("logs-syn,other", "logs-*", "*", "a b", "_x", "lo/gs"):
             with self.subTest(ix=bad):
                 self.assert_refused("audit", {"index": bad})
         integrations.save("audit", {"index": " my-audit "}, "admin")
         self.assertEqual(integrations.audit_index(), "my-audit")
         self.assertEqual(audit.index(), "my-audit")
         a = integrations.public()["audit"]
-        self.assertEqual((a["index"], a["index_default"]), ("my-audit", "logs-netmon"))
+        self.assertEqual((a["index"], a["index_default"]), ("my-audit", "logs-syn"))
         integrations.save("audit", {"index": ""}, "admin")
-        self.assertEqual(integrations.audit_index(), "logs-netmon")
+        self.assertEqual(integrations.audit_index(), "logs-syn")
 
     def test_switch_only_post_keeps_index_and_key(self):
         """A post carrying only the send switches leaves the audit index and key as they were.
@@ -306,7 +306,7 @@ class AuditSettings(_Base):
         REQ: SET-10"""
         integrations.save("audit", {"index": "my-audit"}, "admin")
         integrations.save("audit", {"api_key": FAKE_KEY}, "admin")
-        self.assertEqual(integrations.audit_index(), "logs-netmon")
+        self.assertEqual(integrations.audit_index(), "logs-syn")
         self.assertEqual(integrations.audit_key(), FAKE_KEY)
 
     def test_send_switches_default_on_and_independent(self):
@@ -487,7 +487,7 @@ class ConnectionTests(_Base):
         self.assertIs(calls[0][3], False)
         with mock.patch.object(integrations, "_http", side_effect=_http_error(404, "Not Found", {"error": {"reason": "no such index"}})):
             r = integrations.test("audit", {"api_key": FAKE_KEY})
-        self.assertEqual(r, {"ok": False, "url": ES, "index": "logs-netmon", "error": "HTTP 404 Not Found: no such index"})
+        self.assertEqual(r, {"ok": False, "url": ES, "index": "logs-syn", "error": "HTTP 404 Not Found: no such index"})
         with mock.patch.object(integrations, "_http", side_effect=urllib.error.URLError("timed out")):
             r = integrations.test("audit", {"api_key": FAKE_KEY})
         self.assertEqual(r["error"], "timed out")
@@ -549,19 +549,19 @@ class AuditSwitchesEndToEnd(_Base):
         self.sent.clear()
         for name in audit.ACTORS:
             audit.emit({"user": {"name": name}, "message": "bg"})
-        audit.llm("chat", "local", "m", user="netmon (event reviewer)", prompt="p", response="r")
-        audit.llm("research", "local", "m", user="netmon (event research)", prompt="p", response="r")
+        audit.llm("chat", "local", "m", user="Syn (event reviewer)", prompt="p", response="r")
+        audit.llm("research", "local", "m", user="Syn (event research)", prompt="p", response="r")
         audit.action(self.PERSON, "settings.save", method="POST", path="/api/x")
         audit.llm("chat", "local", "m", user=self.PERSON, prompt="p", response="r")
-        audit.emit({"user": {"name": "netmon"}, "message": "plain system entry"})
+        audit.emit({"user": {"name": "Syn"}, "message": "plain system entry"})
         return [d["user"]["name"] for d in self.sent]
 
     def test_actor_map(self):
         """audit.ACTORS maps every background actor to the reviewer or researcher switch as documented.
         REQ: SET-14"""
         self.assertEqual(audit.ACTORS, {
-            "netmon (event reviewer)": "reviewer", "netmon (background reviewer)": "reviewer", "netmon (review job)": "reviewer",
-            "netmon (review log)": "reviewer", "netmon (event research)": "researcher", "netmon (research job)": "researcher"})
+            "Syn (event reviewer)": "reviewer", "Syn (background reviewer)": "reviewer", "Syn (review job)": "reviewer",
+            "Syn (review log)": "reviewer", "Syn (event research)": "researcher", "Syn (research job)": "researcher"})
         self.assertEqual(audit.ACTORS[reviewlog.ACTOR], "reviewer")
 
     def test_both_on_sends_everything(self):
@@ -579,20 +579,20 @@ class AuditSwitchesEndToEnd(_Base):
         rev = [n for n, w in audit.ACTORS.items() if w == "reviewer"]
         self.assertFalse(set(rev) & set(names))
         self.assertEqual(audit.STATUS["skipped"], len(rev) + 1)
-        self.assertIn("netmon (event research)", names)
-        self.assertIn("netmon (research job)", names)
+        self.assertIn("Syn (event research)", names)
+        self.assertIn("Syn (research job)", names)
         self.assertEqual(names.count(self.PERSON), 2)
-        self.assertIn("netmon", names)
+        self.assertIn("Syn", names)
 
     def test_researcher_off(self):
         """Switching researcher events off drops event research and research job entries only, counted as skipped.
         REQ: SET-14"""
         integrations.save("audit", {"send_researcher": False}, "admin")
         names = self.emit_all()
-        self.assertNotIn("netmon (event research)", names)
-        self.assertNotIn("netmon (research job)", names)
+        self.assertNotIn("Syn (event research)", names)
+        self.assertNotIn("Syn (research job)", names)
         self.assertEqual(audit.STATUS["skipped"], 3)
-        for n in ("netmon (event reviewer)", "netmon (background reviewer)", "netmon (review job)", "netmon (review log)"):
+        for n in ("Syn (event reviewer)", "Syn (background reviewer)", "Syn (review job)", "Syn (review log)"):
             self.assertIn(n, names)
         self.assertEqual(names.count(self.PERSON), 2)
 
@@ -601,7 +601,7 @@ class AuditSwitchesEndToEnd(_Base):
         REQ: SET-14"""
         integrations.save("audit", {"send_reviewer": False, "send_researcher": False}, "admin")
         names = self.emit_all()
-        self.assertEqual(sorted(names), sorted([self.PERSON, self.PERSON, "netmon"]))
+        self.assertEqual(sorted(names), sorted([self.PERSON, self.PERSON, "Syn"]))
         self.assertEqual(audit.STATUS["skipped"], len(audit.ACTORS) + 2)
         with mock.patch.object(audit, "_es", side_effect=RuntimeError("no ES in tests")):
             st = audit.status()

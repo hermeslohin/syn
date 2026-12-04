@@ -109,7 +109,8 @@
     const tip = `${d.by === "research" ? "Event research" : "Event reviewer"} search${d.index ? " of " + d.index : ""}${d.from ? ` · ${String(d.from).slice(0, 16)} → ${String(d.to || "").slice(0, 16)}` : ""}${d.approx ? " · opens an approximation (aggregations / complex clauses are not in the link)" : ""}`;
     return `<li><span class="art-k" title="${esc(tip)}">🔭 query</span> ${url ? `<button type="button" class="kib-btn" data-kib="${esc(url)}" title="${esc(tip)}: open in Kibana Discover"><code>${esc(a.value)}</code> ↗</button>` : `<code title="${esc(tip)}">${esc(a.value)}</code>`}
       ${hits ? `<span class="small muted">${esc(hits)}</span>` : ""}${d.approx ? ` <span class="small muted" title="${esc(tip)}">≈</span>` : ""} ${a.model ? aiFlare({ model: a.model, via: "Elasticsearch search", at: a.at ? new Date(a.at * 1000).toISOString() : "" }) : ""}
-      ${a.relation ? `<span class="small muted">${esc(a.relation)}</span>` : ""}</li>`;
+      ${a.relation ? `<div class="small q-why"><b>Why:</b> ${esc(a.relation)}</div>` : ""}
+      ${d.found ? `<div class="small q-found"><b>Findings:</b> ${esc(d.found)}</div>` : ""}</li>`;
   }
   // artifacts of a related event, known before any review: host / destination IPs plus the users, processes, files and
   // DNS names the correlation script read from the event itself (e.arts); the event reviewer's own artifacts replace same kind:value
@@ -212,7 +213,7 @@
           ${x.sent ? "" : `<span class="small muted" title="Left out of the request to keep it within the model's state size">not sent</span>`}
           <span class="rel-l">${esc(lab.length > 140 ? lab.slice(0, 138) + "…" : lab)}</span>${e.t0 || e.t1 ? ` <span class="small muted">🕒 ${esc(evTime(e))}</span>` : ""}${e.link ? ` <a class="small" href="${esc(e.link)}">open ↗</a>` : ""}</div>`; }).join("");
       return `<details class="oe-det oe-sub oe-inputs"${opts.open ? " open" : ""}><summary><b>${esc(stageName[d.stage] || d.stage)}</b> <span class="muted">${esc(String(d.model || "").replace(/^.*[:/]/, ""))} · ${esc(d.at ? new Date(d.at * 1000).toLocaleString() : "")}</span> ${head}
-          <span class="muted">· the event + ${sent} event${sent === 1 ? "" : "s"} passed in${ins.length > sent ? ` (${ins.length - sent} left out)` : ""}</span>${d.reconstructed ? ` <span class="small muted" title="Made before netmon recorded the inputs: rebuilt from the decision model's link decisions on this event">rebuilt</span>` : ""}</summary>
+          <span class="muted">· the event + ${sent} event${sent === 1 ? "" : "s"} passed in${ins.length > sent ? ` (${ins.length - sent} left out)` : ""}</span>${d.reconstructed ? ` <span class="small muted" title="Made before Syn recorded the inputs: rebuilt from the decision model's link decisions on this event">rebuilt</span>` : ""}</summary>
         ${rows || `<div class="small muted">No other events: decided from the event and its notes alone.</div>`}</details>`; }).join("");
   }
   // fill a placeholder (.rel-inputs[data-inputs=eid]) in a pop-up from /api/events/inputs

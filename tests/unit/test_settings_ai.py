@@ -612,7 +612,7 @@ class ClefServer(_Base):
         s = clef_server.settings()
         self.assertEqual({k: s[k] for k in clef_server.DEFAULTS}, clef_server.DEFAULTS)
         self.assertIsNone(s["by"])
-        self.assertEqual(clef_server.url(), "http://127.0.0.1:30891")
+        self.assertEqual(clef_server.url(), "http://127.0.0.1:30893")
 
     def test_valid_save_persists_and_stamps(self):
         """Valid settings are stored in the database with the user, read back by settings(), url(), clef.sh's env and clef.config().

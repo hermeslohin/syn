@@ -5,6 +5,7 @@ import os, sys; sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspa
 import json  # noqa: E402
 import threading  # noqa: E402
 import unittest  # noqa: E402
+from unittest import mock  # noqa: E402
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer  # noqa: E402
 
 import clef  # noqa: E402
@@ -206,19 +207,20 @@ class ClefServerSettingsTest(unittest.TestCase):
 
     def test_kubernetes_backend(self):
         """The Kubernetes backend (default) is reached on loopback; only known backends are accepted; start/stop/restart
-        drive the ModelDeployment through kubectl (stubbed here) and never the host unit.
+        drive the syn-correlation-flash ModelDeployment through kubectl (stubbed here) and never the host unit.
         REQ: LLM-03"""
         import clef_server as CS
         calls, old = [], CS._kubectl
         CS._kubectl = lambda *a, timeout=30: (calls.append(a), (0, ""))[1]
         try:
             CS.save({"backend": "patapsco"}, "tester")
-            self.assertEqual(CS.url(), "http://127.0.0.1:30891")
+            self.assertEqual(CS.url(), "http://127.0.0.1:30893")
             with self.assertRaises(ValueError):
                 CS.validate({"backend": "cloud"})
             CS.control("stop"); CS.control("start"); CS.control("restart")
-            self.assertIn('{"spec": {"replicas": 0}}', calls[0]); self.assertIn('{"spec": {"replicas": 1}}', calls[1])
-            self.assertEqual(calls[2][:2], ("delete", "pod"))
+            self.assertEqual(calls[0][:3], ("patch", "modeldeployment", "syn-correlation-flash")); self.assertIn('{"spec": {"replicas": 0}}', calls[0])
+            self.assertIn('{"spec": {"replicas": 1}}', calls[1])
+            self.assertEqual(calls[2][:3], ("delete", "pod", "netmon-ai-syn-correlation-flash-lws-0"))
             old_url = clef.URL_DEFAULT
             clef.URL_DEFAULT = ""
             try:
@@ -256,9 +258,11 @@ class ClefServerSettingsTest(unittest.TestCase):
         try:
             url = f"http://127.0.0.1:{srv.server_port}"
             self.assertTrue(clef.healthy(url))
-            ans, _ = clef.ask("{}", {"related": "related?"}, url=url)
+            real = clef.config
+            with mock.patch.object(clef, "config", lambda: {**real(), "model": "Cloudflare/clef"}):
+                ans, _ = clef.ask("{}", {"related": "related?"}, url=url)
             self.assertEqual(ans, {"related": 0.9})
-            self.assertEqual(seen[-1]["model"], clef.config()["model"])
+            self.assertEqual(seen[-1]["model"], "Cloudflare/clef")
         finally:
             srv.shutdown(); srv.server_close()
 

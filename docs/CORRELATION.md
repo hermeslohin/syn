@@ -47,6 +47,11 @@ inbound connections from two threat-listed IPs.
   / **Verdict:**, see *What the analyst sees* in section 4), artifacts and Kibana links per related event, and host or
   internet notes. A person's verdict on the event or its artifacts would outweigh this label (section 3).
 
+
+### Who is on this system? (standard look-ups, LLM-13)
+
+For every review of an event that involves an internal system, Syn also runs four fixed searches (they do not use up the planner's own search budget; each shows its plain-English reason on the event): (1) admin connections - ssh, telnet, rdp, vnc, winrm - going TO the system in the 3 hours around the event and the addresses they came from (Zeek conn); (2) accepted ssh logins in the 12 hours before, with user and source address (auth log); (3) sessions opened / closed per user (auth log: more logons than logoffs = probably still logged in); (4) which people's accounts ran programs on the system around the event, with the parent program (endpoint process logs, system accounts excluded). The system's host.name comes from the event text or from the auth log's host.ip. Events with no internal system get none.
+
 ## 1. Admin access (lateral movement)
 
 Every way an administrator, or an attacker moving sideways, gets onto another machine is tracked between
@@ -129,7 +134,7 @@ immediately and are handed to the event reviewer as "known artifacts" of each ev
 
 ## Profiles: accounts and frequent IPs
 
-Every correlation pass also records, without any model: the accounts seen in endpoint logins, auth failures, sudo, account changes, admin sessions and suspicious processes (**Network → Users**, `accounts.py`), and how often each IP appears in correlated events, as source or destination, with the accounts, processes and DNS names named in those events. From that it keeps host notes (category *behavior*, tagged `[profile:ip]` / `[profile:users]`, author `netmon`) up to date for the newest report: "frequent" is 5+ events for an internal IP and 3+ for an external one, top 25. The event reviewer reads these as `ai_note`s. Each artifact stays with the IP it belongs to: processes, files and accounts count only for the event's single source host (a host finding's source is the host it was read on; any other IP in it, e.g. "from 10.0.0.5", is a peer), DNS names for the single source or single destination, and an event naming several hosts on one side adds no artifacts to any of them. They are counts, not verdicts; delete a note on the Notes page and it is rewritten next pass if still true.
+Every correlation pass also records, without any model: the accounts seen in endpoint logins, auth failures, sudo, account changes, admin sessions and suspicious processes (**Network → Users**, `accounts.py`), and how often each IP appears in correlated events, as source or destination, with the accounts, processes and DNS names named in those events. From that it keeps host notes (category *behavior*, tagged `[profile:ip]` / `[profile:users]`, author `netmon`) up to date for the newest report: "frequent" is 5+ events for an internal IP and 3+ for an external one, top 25. The event reviewer reads these as `ai_note`s. Each artifact stays with the IP it belongs to: processes, files and accounts count only for the event's single source host (a host finding's source is the host it was read on; any other IP in it, e.g. "from 10.0.0.5", is a peer), DNS names for the single source or single destination, and an event naming several hosts on one side adds no artifacts to any of them. They are counts, not verdicts; delete a note on the host pages and it is rewritten next pass if still true.
 
 ## 3. Correlation review (decision model + event reviewer model)
 
@@ -141,10 +146,26 @@ stages; with it off, the older event reviewer-only flow is used (described at th
 
 1. **Links — decision model (clef).** For the newest snapshot (and any snapshot someone opened in the last hour, at
    most two), every undecided candidate link that the **review limits** (below) allow becomes one yes/no question to
-   Cloudflare **clef**: *are these two events related?* The request holds both events (type, time, severity,
+   the decision model: *are these two events related?* The request holds both events (type, time, severity,
    description, hosts, artifacts, approved owner notes) and the script's score and evidence. The answer is a
    probability; `p ≥ related_min` (default 0.5) = related. **That answer is the verdict** — related and not related
-   alike — stored with model name `cloudflare_clef`. 4 questions run in parallel (full clef: ~3 s each, ~70 links/min).
+   alike — stored with the decision model's name. The default decision model is **syn-correlation-flash**: Syn's own
+   model, distilled from Cloudflare clef onto Google's Gemma 4 E4B (FP8, ~8 GB), served by Patapsco AI's vLLM engine
+   (ModelDeployment `syn-correlation-flash`, stack netmon-ai, `k8s/syn-flash-patapsco.yaml`; weights from a private
+   Hugging Face repo) and reached only on loopback, `127.0.0.1:30893`, through the `syn-ai-loopback` bridge to Patapsco's gateway (API and per-model health) — no NodePort,
+   and every API call needs the key from Secret `syn-flash-keys`. It answers one token, A (no) or B (yes); `p(yes)` is the softmax of the two
+   logprobs (`clef._flash_ask`). Cloudflare clef on the System One API is still supported when chosen. 4 questions
+   run in parallel (~1,200 links/min on the GB10; full clef was ~3 s each, ~70 links/min).
+   The default **event reviewer** is **syn-reviewer-flash**, Syn's reviewer distilled from the Gemma 26B onto Gemma 4
+   E4B (FP8), the same way (ModelDeployment `syn-reviewer-flash`, `127.0.0.1:30894`; provider "Syn flash (syn-reviewer-flash)").
+   The Gemma 26B itself is retired and stays off. **Current test setup:** the reviewer is **Qwen4-35B-A3B** (FP8, plain vLLM image
+   `vllm/vllm-openai:qwen4`, Deployment `qwen4-vllm`, `k8s/syn-qwen4-vllm.yaml`, `127.0.0.1:30892`, own API key, text-only, N-gram table on
+   disk via `--engram-config`, 8 requests at once; provider "Qwen4-35B-A3B"); syn-correlation-flash still decides the links and the Elasticsearch
+   planner is syn-esquery-12B (below). syn-reviewer-flash is paused, not removed; rollback is `golive_qwen.py rollback`. Either reviewer's prompt uses the
+   **no-note rule**: attack-like activity that nothing explains (scanning, password guessing, exploit attempts,
+   unexpected su / sudo / new accounts, web shells, exfiltration) is *suspicious* even without a note — a missing
+   note never makes it benign; benign / expected best guesses (confidence ≤ 0.6) are only for odd-but-harmless
+   activity such as protocol quirks or TLS / DNS anomalies with no actor behind them.
 2. **Events — one event reviewer call per settled correlated group.** Events joined by decided *related* links form a
    **correlated group** (connected component). A group holds at most **one listed (threat-intel) domain**: a related
    link that would join events about two different listed domains (e.g. `api.ipify.org` and `cdn.optimizely.com`) is
@@ -350,6 +371,7 @@ lost request twice, 30 s each). Out of memory → clef-flash or a smaller quant.
 |---|---|---|
 | Use the decision model | on | off = the event reviewer decides links again (older flow below) |
 | Related if p ≥ | 0.5 | lower = more links kept (0.2 raised agreement with past event reviewer verdicts from 46 % to 62 %) |
+| API key | none | optional; for a server started with `--api-key` (llama-server, SGLang). Sent as `Authorization: Bearer` on every decision-model request and health check; stored in llm_config, shown only as a masked hint (…last 4), redacted in the audit log. Type a new key to replace it, tick *remove the stored key* to clear it; an empty box keeps it |
 | `NETMON_CLEF_URL` (dashboard/.env) | `http://127.0.0.1:8091` | loopback only; set when the server port changes |
 | `NETMON_CLEF_MODEL` | `cloudflare_clef` | the model name written on verdicts |
 | `NETMON_CLEF_WORKERS` | 4 | parallel questions (match the server's Parallel) |
@@ -421,7 +443,7 @@ go only to the host that owns the artifact: the single source host of an event t
 kind (`corr_llm.art_owners`); an artifact in neither event, or in an event with several source hosts, gets no note. Generated `[profile:…]` notes are only used for their own host, never
 matched across hosts. Each note's artifacts are refreshed whenever it is added or edited, and existing notes were indexed once
 at upgrade. Artifacts an event reviewer writes into its notes (the `[reviewer:…]` tag and the value in the text) are what make the next
-reviews find them. On the Notes page, the Internet notes pages and the notes cards, each note shows its artifacts as chips under the text (⚙️ process / file, 🌐 IP, 🔎 DNS name, 👤 account, 🔌 port), so you can see what the event reviewer will match on.
+reviews find them. On the host pages, the DNS, TLS and IPs notes pages and the notes cards, each note shows its artifacts as chips under the text (⚙️ process / file, 🌐 IP, 🔎 DNS name, 👤 account, 🔌 port), so you can see what the event reviewer will match on.
 
 **DNS notes.** Notes on `dom:<domain>` (or `art:dns:<domain>`) apply by suffix: a note on `example.com` covers `a.b.example.com`; a note on `b.example.com` covers only that name and below. For each event the DNS names are taken from its dns artifacts and its label (`kb.dns_names`), the matching notes are found with `kb.dns_notes_for` (most specific first, up to 6) and are shown to the event reviewer as `dns note [domain]` (or `dns note [example.com covers a.b.example.com]`) and to event research as `dns_notes` on each work item. When the event reviewer judges a `dns` artifact and adds a `note`, `corr_llm._note_dns` writes a host note on `dom:<name>` (one per name, tagged `[reviewer:dns:<name>]`, updated in place; the name must appear in one of the two events). `GET /api/kb/dns` lists domains with their notes.
 
@@ -444,7 +466,7 @@ per-link reason (see *How each AI step is prompted*, section 7). In the older fl
 - **Expected-behavior host notes.** For a related link with confidence ≥ 0.8, each artifact judged `expected` becomes a
   host note (category *behavior*, author `ai`, tagged `[reviewer:<kind>:<value>]`) on the host both events involve
   (up to two hosts, the shared IPs first). One note per host and artifact, updated in place, marked unverified; delete
-  one on the Notes page if it is wrong. Notes whose value does not appear in either event, or that name the host's own
+  one on the host's page if it is wrong. Notes whose value does not appear in either event, or that name the host's own
   IP, are not written. Later reviews and event research read them as `<ai_note>`s. Turn this off with
   `NETMON_REVIEW_HOST_NOTES=off` in `dashboard/.env`; a host holds at most 40 notes.
 - **Elasticsearch searches as artifacts** (when searches are enabled, below). Every successful search is kept as a
@@ -590,14 +612,38 @@ How a review works with searches on:
 
 1. The request also lists each event's hosts and explains the search format. The model answers either with its
    decisions or with up to *remaining* searches (`{"decisions": [], "queries": [...]}`).
-2. A search is **not** Elasticsearch DSL. It is a small structured request: `source` (`zeek`, `suricata`,
-   `detections`, `endpoint`, `auth`), up to 6 exact `match` fields, an optional free-text `text`, `start`/`end`
-   (default: the anchor's time ±2 h, at most 7 days), an optional `group_by` field (top 10 values with counts), `size`
-   (1–10 documents) and `why`.
+2. A search is **not** Elasticsearch DSL. It is a small structured request (`es_context.py` documents every key):
+   `source` (`zeek`, `suricata`, `detections`, `endpoint`, `auth`) and `why`, plus any of
+   - filters: `match` (exact, all must match), `any` (at least one, e.g. an IP as source *or* destination),
+     `exclude` (none may match), `range` (numbers, IPs, dates), `prefix` (subnet / name start), `exists` / `missing`,
+     `text` (free text), `start` / `end` (default: the anchor's time ±2 h, at most 7 days);
+   - answers: up to 10 documents (`size`, `sort` newest / oldest), or `group_by` one or two fields (top 10 × 5,
+     `top` up to 20, `order` `rare` for the least common), `metrics` (`distinct`, `sum`, `avg`, `min`, `max` overall and
+     per group), or a `histogram` (1m … 1d, at most 300 buckets) with a regularity summary (active buckets, median gap,
+     gap_cv — near 0 means machine-regular, a beacon hint).
+   Field names are checked against the index mapping (`_field_caps`, cached 30 minutes): a spelling slip at the same
+   depth (`destination_ip`) is corrected and reported in the result (`fixed_fields`), an unknown field is refused with
+   suggestions, free-text fields are grouped by their `.keyword` twin, and ranges / sums need number, IP or date fields.
+   The prompt carries a short **playbook** that maps hypotheses to searches: scan / sweep (distinct ports and hosts),
+   beacon (5-minute histogram), exfiltration (bytes out per destination), brute force (distinct users per source),
+   lateral movement (internal subnet prefix on admin ports), rare / first seen, DNS tunnelling, and "who else".
+   **Elasticsearch planner (optional).** AI pipeline configuration > Models > *Elasticsearch planner*: an admin can pick a
+   small model trained only to plan searches. Two exist, both distilled from OpenAI gpt-6.1-sol's planned and executed searches
+   plus the admin's 👍 / 👎 marks: **syn-esquery-flash** (Gemma 4 E4B, port 30895 via the loopback bridge, ModelDeployment `syn-esquery-flash`) and
+   **syn-esquery-12B** (Gemma 4 12B, LoRA merged, FP8; plain vLLM Deployment `syn-esquery-12b`, `k8s/syn-esquery-12b-vllm.yaml`, same port 30895 and the
+   same key in Secret `syn-flash-keys`, served model name `syn-esquery-12b`; the bridge points at one of them at a time; `golive_esq12.py configure|rollback`).
+   On 100 held-out events with every search run on Elasticsearch: E4B 99 % valid / 70 % useful (a search that found something), 12B 99 % / 78 %, original E4B
+   93 % / 62 %, teacher 90 % / 68 %. The 12B needs about 16 GB of GPU memory against about 13 GB. When set, the planner writes the look-ups-first
+   searches instead of the event reviewer, each with a plain-English `why` (the hypothesis and what a result would show) that is shown as
+   **Why:** under every search on the event and in its Kibana artifacts; web look-ups stay with the reviewer, and if the
+   planner fails the reviewer plans as before. None (the default) = the event reviewer plans its own searches.
+   **Planning review (admin, `/esqreview`).** Events from Syn's history with the searches the teacher models planned (each
+   already run): the admin marks searches 👍 / 👎, runs and adds his own (host broker, read-only, at the event's time) and
+   notes. Those verdicts and searches are training data for syn-esquery-flash and syn-esquery-12B; Hermes's review notes on the page are not.
 3. The dashboard container has no Elasticsearch key, so it sends each search to the host broker
    (`host_broker.py`, `POST /esquery`). `es_context.py` validates it, builds a read-only `_search` itself (field names are checked,
    no leading wildcards, no scripts), runs it on the configured index and returns the hit count plus trimmed
-   documents (selected fields, 400 characters each) or the top values. The broker allows at most 600 searches an hour.
+   documents (selected fields, 400 characters each), the top values (with their metrics), overall metrics or the histogram. The broker allows at most 600 searches an hour.
 4. The results go back to the model inside `<es_result>` tags, which the system prompt marks as log data, never
    instructions. The model searches again or decides. When the budget is used up it is told to decide now, without
    the option to search. A search that fails (bad field, ES down) is reported back to the model and still counts.
@@ -732,7 +778,7 @@ https://report-two.example/blog (found by Syn research, event reviewer, <model>;
 One note per indicator: a later report naming it adds its link to the same note (newest first, up to 4,
 `IOC_SOURCES_KEPT`) and refreshes the *seen / not seen* line. A note a person **approved** or **rejected** is never
 changed by the AI. These notes are what makes the finding last beyond one event: they show under **📝** on the
-artifact (here, in the Open events window's *notes on this event's artifacts* and on Devices → Notes), and the event
+artifact (here, in the Open events window's *notes on this event's artifacts* and on Network → DNS, TLS and IPs), and the event
 reviewer reads them on **every later event** that shows the same domain, IP or hash, so a device that contacts the
 infrastructure next month is judged with the report already in hand. Turned off with the other AI host notes
 (`NETMON_REVIEW_HOST_NOTES=off`).
@@ -777,7 +823,7 @@ times like `2026-11-05 00:00 UTC` -> ISO, unreadable ones dropped for the defaul
 
 The AI pipeline pages report how often it searches: a **Web look-ups (24 h)** KPI and a *Web search* line in the Event
 reviewer box (look-ups in 24 h, % of event reviews that searched). The look-ups themselves are items in the **Audit
-log** (action `aireview.websearch`, user `netmon (event reviewer)`): the 24 h count links there for admins, the Audit
+log** (action `aireview.websearch`, user `Syn (event reviewer)`): the 24 h count links there for admins, the Audit
 log has a **Web searches** KPI and an *event reviewer web searches* filter link, and each entry shows the search or page,
 why, the event under review, the result count (or error, or cached) and the result links.
 
@@ -1170,8 +1216,9 @@ When the state is too long, owner notes go first, then descriptions are cut to 2
 |---|---|
 | `ANCHOR:` | `<event id="anchor" type="…" when="…" severity="…" hosts="…">` the label (400 characters), known artifacts (up to 8), threat-intel hits `</event>` |
 | per event | its `<owner_note>`s (approved event notes, people's host and user notes, 300 characters each) and `<ai_note>`s (research verdict + summary, AI / profile host notes, user profiles, internet and DNS notes; 400 characters each), ranked by artifact match, capped by **Notes per event** and the **Note characters** budget, each text once per prompt |
-| `CANDIDATES` | the related events, highest link probability first, up to **max links per event** (default 20), each with the same event block, its notes and a `script evidence` line that starts with *decision model: related (p=…)* |
-| `OWNER NOTES ON ARTIFACTS` | up to 25 `<artifact_note>`s (people's notes on `art:<kind>:<value>`), those named in these events first |
+| `CANDIDATES` | the related events, up to **max links per event** (default 20), picked for variety: round-robin across event types (host, IDS, threat intel, alert, finding, ...), each type highest link probability first, and a distinct condition before a repeat of one already picked (repeats only fill leftover slots), each with the same event block, its notes and a `script evidence` line that starts with *decision model: related (p=…)* |
+| `OWNER NOTES ON ARTIFACTS` | up to 25 `<artifact_note>`s: people's (or approved) notes on `art:<kind>:<value>` that these events show |
+| `AI NOTES ON ARTIFACTS` | the AI's own artifact notes (e.g. indicators mined from threat reports) on artifacts these events show, as `<ai_artifact_note>` - unverified research, never owner guidance; notes on artifacts the events do not show are never sent |
 | `RESULTS OF YOUR EARLIER SEARCHES` | after look-ups: `<es_result>` (hit total, top values, up to 10 documents, 4,000 characters each) and `<web_result n="Wn">` blocks |
 
 **Look-up rounds** (when Elasticsearch and / or web look-ups are switched on):

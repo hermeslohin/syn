@@ -1,4 +1,4 @@
-// Ask AI (#/chat): per-user conversations with the read-only netmon assistant, streamed from the server.
+// Ask AI (#/chat): per-user conversations with the read-only Syn assistant, streamed from the server.
 (() => {
   const C = { chats: [], cur: null, busy: false, max: 4000 };
   const SUGGEST = ["What needs my attention today?", "Explain the latest alarms in plain English", "Did any new devices join the network?",
@@ -60,7 +60,7 @@
 
   function renderEmpty(log) {
     log.innerHTML = `<div class="chat-empty"><div class="avatar big">⚕︎</div><h2>Ask AI about your network</h2>
-      <div class="muted small">I can read netmon's findings, alarms, devices and alerts, and search the web for context. I can't change anything: no commands, settings or firewall changes.</div>
+      <div class="muted small">I can read Syn's findings, alarms, devices and alerts, and search the web for context. I can't change anything: no commands, settings or firewall changes.</div>
       <div class="chat-sugg">${SUGGEST.map((s) => `<button data-sugg="${esc(s)}">${esc(s)}</button>`).join("")}</div></div>`;
   }
 
@@ -136,7 +136,7 @@
     el.innerHTML = `<div class="chat-wrap">
       <aside class="chat-side card"><div class="chat-side-h"><b>Chats</b></div><div id="chatList"><div class="loading">Loading…</div></div></aside>
       <section class="chat-main card">
-        <div class="chat-head"><button class="chat-listbtn" aria-label="Show chats">☰ Chats</button><b>Ask AI</b><span class="muted small">read-only netmon assistant</span><span class="chatm-slot"></span></div>
+        <div class="chat-head"><button class="chat-listbtn" aria-label="Show chats">☰ Chats</button><b>Ask AI</b><span class="muted small">read-only Syn assistant</span><span class="chatm-slot"></span></div>
         <div class="chatopt-slot"></div>
         <div id="chatLog" class="chat-log"></div>
         <form class="chat-form" autocomplete="off"><textarea id="chatInput" rows="1" placeholder="Ask about your network…" maxlength="4000" aria-label="Message"></textarea><button id="chatSend" type="submit" aria-label="Send">➤</button></form>

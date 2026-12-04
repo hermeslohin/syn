@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""netmon review job: collect -> analyze -> event reviewer -> queue. Runs on the schedule set on the AI pipeline pages.
+"""Syn review job: collect -> analyze -> event reviewer -> queue. Runs on the schedule set on the AI pipeline pages.
 
 Started by scheduler.py on the grid set on the dashboard (review_cfg.py), by Run now, or by hand:
     review.py [--trigger manual|schedule] [--skip-collect] [--daily | --no-daily]
@@ -83,7 +83,7 @@ class Status:
 
     def finish(self, status, error, budget, summary, daily, counts=None):
         now = time.time()
-        c = counts or {}  # events processed by this run (Review log card / Elasticsearch netmon.review)
+        c = counts or {}  # events processed by this run (Review log card / Elasticsearch syn.review)
         self.run.update(events=c.get("work_items"), events_reviewed=c.get("review_copied", 0) if c else None, events_queued=c.get("queued"))
         self.run.update(status=status, finished=now, duration_s=round(now - self.run["started"]), error=(error or "")[:300] or None, phase=None)
         self.d["running"] = None

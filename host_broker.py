@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""netmon host broker: the two things the locked-down dashboard container needs the host for.
+"""Syn host broker: the two things the locked-down dashboard container needs the host for.
 
 The dashboard has no Elasticsearch key and cannot run the collectors. This small loopback-only HTTP service runs on
 the host (systemd user unit netmon-broker.service, plain /usr/bin/python3, stdlib only) and offers exactly:
@@ -30,6 +30,7 @@ the host (systemd user unit netmon-broker.service, plain /usr/bin/python3, stdli
 
 Every request needs "Authorization: Bearer <NETMON_BROKER_KEY>" (dashboard/.env).
 """
+import tempfile
 import hmac, json, os, subprocess, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -52,6 +53,32 @@ def _key():
 
 
 KEY = _key()
+
+
+_claude_sent = []
+CLAUDE_RATE = (60, 3600)
+
+
+def claude_search(b):
+    """Planning review page: the admin's plain-English request -> one search, written by the Claude app on this host
+    (`claude -p`, no tools, no session kept). Output is for the admin only - never training data. At most 60 an hour."""
+    import subprocess
+    with _lock:
+        now = time.time()
+        _claude_sent[:] = [t for t in _claude_sent if now - t < CLAUDE_RATE[1]]
+        if len(_claude_sent) >= CLAUDE_RATE[0]:
+            raise ValueError("rate limit: too many Claude search requests this hour")
+        _claude_sent.append(now)
+    prompt = str(b.get("prompt") or "")[:24000]
+    system = str(b.get("system") or "")[:12000]
+    if len(prompt) < 20:
+        raise ValueError("empty request")
+    cmd = ["/usr/local/bin/claude", "-p", "--tools", "", "--no-session-persistence", "--output-format", "json", "--append-system-prompt", system]
+    r = subprocess.run(cmd, input=prompt, capture_output=True, text=True, timeout=150, cwd=tempfile.gettempdir())  # noqa: S603
+    if r.returncode:
+        raise ValueError("claude failed: " + (r.stderr or r.stdout)[:200])
+    d = json.loads(r.stdout)
+    return {"text": d.get("result") or "", "cost_usd": d.get("total_cost_usd"), "model": "Claude"}
 
 
 def esquery(b):
@@ -393,6 +420,8 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, section(b))
             if self.path == "/research-event":
                 return self._send(200, research_event(b))
+            if self.path == "/claude-search":
+                return self._send(200, claude_search(b))
             if self.path == "/esquery":
                 return self._send(200, esquery(b))
             if self.path == "/iochunt":
@@ -411,5 +440,5 @@ class H(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    print(f"netmon host broker on http://{HOST}:{PORT}", file=sys.stderr)
+    print(f"Syn host broker on http://{HOST}:{PORT}", file=sys.stderr)
     ThreadingHTTPServer((HOST, PORT), H).serve_forever()

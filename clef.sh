@@ -3,7 +3,7 @@
 # llama-server, which serves the System One API (/v1/systemone, needs logits). A plain chat server cannot run it.
 # llama-server is taken from CLEF_SERVER, else PATH, else an LM Studio install's bundled llama.cpp runtime;
 # the model from CLEF_GGUF, else CLEF_MODELS_DIR, ~/models or an LM Studio model folder.
-# Settings: AI review > Decision model server (netmon database, document clef_server; read via clef_server.py env).
+# Settings: AI review > Decision model server (Syn database, document clef_server; read via clef_server.py env).
 # Environment overrides win: CLEF_GGUF (model file), CLEF_SERVER (llama-server binary), CLEF_PORT (8091), CLEF_CTX,
 # CLEF_PARALLEL, CLEF_BATCH. A decision model reads its whole input in one micro-batch: -b/-ub must cover the longest
 # state (the default 512 rejects anything longer with "input too large", which the client sees as a hang).

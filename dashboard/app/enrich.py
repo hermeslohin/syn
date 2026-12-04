@@ -116,7 +116,7 @@ def _clean_links(links):
 def put(doc, events=None):
     """Store notes + correlation verdicts. events = current {eid: event} (labels; unknown ids are rejected)."""
     model = str(doc.get("model") or "unknown")[:80]
-    via = str(doc.get("via") or "netmon research")[:80]
+    via = str(doc.get("via") or "Syn research")[:80]
     sid = str(doc.get("snapshot") or "")[:40]
     now, rows, bad, ak = time.time(), [], [], _alert_keys()
     for n in doc.get("notes") or []:
@@ -586,7 +586,7 @@ def _audit(purpose, model, message, prompt=None, response=None, error=None):
     job = "event research" if purpose.startswith("research") else "review job"
     try:
         import audit
-        audit.llm(purpose, job, model, user=f"netmon ({job})", prompt=prompt, response=response, error=error, message=message)
+        audit.llm(purpose, job, model, user=f"Syn ({job})", prompt=prompt, response=response, error=error, message=message)
         audit.flush(drain=False)
     except Exception as e:  # noqa: BLE001 - the job must not fail because the audit log is down (entries spool)
         print(f"audit: {e}", file=sys.stderr)

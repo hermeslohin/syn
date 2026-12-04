@@ -1,5 +1,5 @@
 #!/bin/bash
-# Every netmon code change goes through here:  ./ship.sh "commit message" [--deploy] [--skip-tests]
+# Every Syn code change goes through here:  ./ship.sh "commit message" [--deploy] [--skip-tests]
 #   Owner rule: nothing ships with a security bug. The scan always runs and ANY open finding (any severity, new or old)
 #   aborts - fix it, or (only for a reviewed false positive) record it in sec_accepted.json with a reason. No bypass flag.
 #   0. test gate: unit + end-to-end suite (tests/run_tests.py) and requirement traceability (tests/gen_docs.py --check);

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Settings, schedule and status of the review job (review.py): collect -> analyze -> event reviewer -> queue.
 
-Settings live in the netmon store's meta table (key "review_job"), so the dashboard container (AI pipeline pages) and the
+Settings live in the Syn store's meta table (key "review_job"), so the dashboard container (AI pipeline pages) and the
 host scheduler read the same values:
   interval_minutes      5 .. 1440; runs sit on a grid anchored at 05:00 UTC (the daily 24 h run). the scheduler uses
                         interval_effective = min(interval, event window) (lookback.py, never under 5 min) so new events

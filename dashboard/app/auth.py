@@ -1,4 +1,4 @@
-"""User store + signed session cookies for the netmon dashboard (stdlib only).
+"""User store + signed session cookies for the Syn dashboard (stdlib only).
 
 users.json : {username: {"hash": "scrypt$n$r$p$salt$dk", "gen": int, "role": "admin"|"defender"|"user",
                           "created": iso, "last_login": iso, "pw_changed": iso}}

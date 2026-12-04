@@ -27,7 +27,22 @@ BENIGN = {"google.com", "gstatic.com", "googleapis.com", "googleusercontent.com"
           "amazonaws.com", "amazon.com", "akamaihd.net", "website-files.com", "webflow.com", "wordpress.com", "wp.com",
           "medium.com", "calendly.com", "gravatar.com", "w3.org", "schema.org", "mozilla.org", "wikipedia.org", "example.com",
           "example.org", "example.net", "bit.ly", "hubspot.com", "hsforms.com", "doubleclick.net", "googletagmanager.com",
-          "jquery.com", "bootstrapcdn.com", "fonts.net", "typekit.net", "mitre.org", "nist.gov", "cisa.gov", "virustotal.com"}
+          "jquery.com", "bootstrapcdn.com", "fonts.net", "typekit.net", "mitre.org", "nist.gov", "cisa.gov", "virustotal.com",
+          # threat-intel / security services that reports cite as sources, and cloud API endpoints listed in docs
+          "abuse.ch", "opencti.io", "any.run", "urlscan.io", "shodan.io", "censys.io", "otx.alienvault.com", "alienvault.com",
+          "pulsedive.com", "greynoise.io", "hybrid-analysis.com", "joesandbox.com", "malwarebazaar.com", "api.aws",
+          # reference / file-sharing / CDN error hosts that reports cite or link, never the attacker's own infrastructure
+          "owasp.org", "mediafire.com", "edgesuite.net", "akamaiedge.net", "amazon.com"}
+# public resolvers and documentation addresses: named in reports as examples or lookups, never attacker infrastructure
+BENIGN_IPS = {"8.8.8.8", "8.8.4.4", "1.1.1.1", "1.0.0.1", "9.9.9.9", "149.112.112.112", "208.67.222.222", "208.67.220.220", "1.2.3.4",
+              "4.4.4.4", "127.0.0.1", "0.0.0.0"}
+# code in a report ("window.open", "Function.prototype.call") reads like a domain: these first labels never start a real IOC
+JS_WORDS = {"window", "document", "function", "prototype", "object", "array", "console", "navigator", "location", "string", "math",
+            "json", "promise", "element", "this", "self", "globalthis", "xmlhttprequest", "localstorage", "sessionstorage", "event",
+            "module", "exports", "require", "process", "date", "reflect", "symbol", "history", "screen", "performance"}
+# a sentence that names sites as VICTIMS (served the bad script, affected brands) - those sites are not attacker infrastructure
+_VICTIM = re.compile(r"\bvictims?\b|\baffected\b|\bimpacted\b|\bbrands?\b|\bcustomers?\b|\bincluding\b|\bsuch as\b|"
+                     r"organi[sz]ations|\bretailers?\b|\bpublishers?\b|\bnews (?:sites?|outlets?)\b", re.I)
 _DEFANG = [(re.compile(r"\\?\[\\?\.\\?\]|\(\.\)|\{\.\}|\\?\[dot\\?\]|\(dot\)", re.I), "."), (re.compile(r"\[:\]"), ":"),
            (re.compile(r"\bhxxp(s?)", re.I), r"http\1"), (re.compile(r"\bfxp\b", re.I), "ftp")]
 _LINKS = re.compile(r"!\[[^\]]*\]\([^)]*\)|\]\((?:[^()]|\([^)]*\))*\)|<[^>]+>")  # markdown images, link targets, html tags
@@ -44,6 +59,9 @@ try:  # real top-level domains only: "dope.console" or "track.js" in prose is no
 except OSError:
     TLDS = set()
 # a sentence that clears what it names ("... 104.18.65.57. These are delivery-resource associations, not malicious IP indicators")
+# ...unless the same sentence calls the site attacker-run ("the attacker's domain x.cc served ...")
+THREAT_HOST = re.compile(r"attacker|malicious|exfil|c2\b|command.and.control|skimmer (?:domain|host|server)|drop (?:zone|server)|"
+                         r"phishing (?:domain|site)|typosquat|lookalike", re.I)
 _CLEARS = re.compile(r"not (?:a |an )?(?:malicious|attacker|indicator|ioc)|benign|legitimate|false positive|not related|clean", re.I)
 
 
@@ -72,6 +90,8 @@ def _host(url):
 
 def _ok_dom(d):
     t = d.rsplit(".", 1)[-1].lower()
+    if d.split(".", 1)[0].lower() in JS_WORDS or "prototype" in d.lower().split("."):
+        return False
     return t not in NOT_TLD and not t.isdigit() and len(d) <= 253 and "." in d and (not TLDS or t in TLDS)
 
 
@@ -120,7 +140,7 @@ def extract(text, page_url="", exclude=(), limit=MAX_IOCS):
                 add("dns", d, strong)
         for ip in _IP.findall(src):
             try:
-                if ipaddress.ip_address(ip).is_global and ip not in skip and not ip.endswith((".0", ".255")):  # a network, not a host
+                if ipaddress.ip_address(ip).is_global and ip not in skip and ip not in BENIGN_IPS and not ip.endswith((".0", ".255")):  # a network, not a host
                     add("ip", ip, strong)
             except ValueError:
                 pass
@@ -135,6 +155,8 @@ def extract(text, page_url="", exclude=(), limit=MAX_IOCS):
         if _CLEARS.search(sent):  # the clearing sentence and the one before it ("... shows 1.2.3.4. These are not malicious")
             near = sent + " " + (S[i - 1] if i else "")
             cleared |= {v for (_k, v) in order if v in near}
+        elif _VICTIM.search(sent) and not THREAT_HOST.search(sent):  # "affected brands such as bbc.com, foxsports.com": victims
+            cleared |= {v for (k, v) in order if k == "dns" and v in sent}
     out = [found[k] for k in order if k[1] not in cleared or found[k]["strong"]]
     out.sort(key=lambda a: (not a["strong"], -a["n"], {"url": 0, "dns": 1, "ip": 2, "hash": 3}[a["kind"]]))
     return [{"kind": a["kind"], "value": a["value"], "strong": a["strong"]} for a in out if a["strong"] or a["n"] >= 2 or a["kind"] in ("ip", "hash", "url")][:limit]
@@ -145,7 +167,9 @@ LOOKUP_SITES = {"ipinfo.io", "hash.cymru.com", "team-cymru.com", "pcrisk.com", "
                 "urlscan.io", "shodan.io", "censys.io", "greynoise.io", "talosintelligence.com", "whois.com", "who.is", "ipvoid.com",
                 "urlvoid.com", "scamadviser.com", "sitecheck.sucuri.net", "mxtoolbox.com", "robtex.com", "bgp.he.net", "spur.us",
                 "threatminer.org", "otx.alienvault.com", "hybrid-analysis.com", "any.run", "joesandbox.com", "ipqualityscore.com",
-                "cleantalk.org", "dnslytics.com", "securitytrails.com", "viewdns.info", "ip-api.com", "iplocation.net", "domaintools.com"}
+                "cleantalk.org", "dnslytics.com", "securitytrails.com", "viewdns.info", "ip-api.com", "iplocation.net", "domaintools.com",
+                # reputation lists / "malicious IP database" pages: they list whatever IPs other people looked up, not one attack
+                "ismalicious.com", "pulsedive.com", "checkphish.bolster.ai", "bolster.ai", "scribd.com", "reddit.com"}
 
 
 def lookup_site(url):

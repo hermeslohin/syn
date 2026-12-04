@@ -75,12 +75,12 @@
   <text x="1122" y="223" font-size="22" font-weight="700" fill="#fef3c7">Event reviewer</text>
   <g font-size="16" fill="#cbd5e1">
     <text x="1075" y="270">• <tspan font-weight="700" fill="#fef3c7">Looks up first:</tspan></text>
-    <text x="1088" y="291">logs (≤3) + web (≤2)</text>
-    <text x="1075" y="318">• <tspan font-weight="700" fill="#fef3c7">Labels the event</tspan></text>
-    <text x="1088" y="339">suspicious / benign /</text>
-    <text x="1088" y="360">expected + confidence</text>
-    <text x="1075" y="387">• Reason <tspan font-weight="700" fill="#fef3c7">cites [W1]</tspan></text>
-    <text x="1075" y="414" font-size="14" fill="#94a3b8">re-reviews reuse look-ups 6 h</text>
+    <text x="1088" y="291">logs (≤3) + web (≤2)</text><text x="1088" y="306" font-size="13" fill="#fcd34d">planner: small ES model</text>
+    <text x="1075" y="326">• <tspan font-weight="700" fill="#fef3c7">Labels the event</tspan></text>
+    <text x="1088" y="347">suspicious / benign /</text>
+    <text x="1088" y="368">expected + confidence</text>
+    <text x="1075" y="393">• Reason <tspan font-weight="700" fill="#fef3c7">cites [W1]</tspan></text>
+    <text x="1075" y="417" font-size="14" fill="#94a3b8">re-reviews reuse look-ups 6 h</text>
     <text x="1075" y="437" fill="#fcd34d" font-size="14" font-style="italic">Local AI · logs + Firecrawl</text>
   </g>
 
