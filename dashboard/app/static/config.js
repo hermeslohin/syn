@@ -338,6 +338,7 @@
     if (D._err) tri.insertAdjacentHTML("beforeend", `<div class="empty">${esc(String(D._err))}</div>`); else paint(tri, D);
     const sup = document.createElement("div"); sup.id = "cfg-sup-wrap"; sup.innerHTML = `<h2 style="margin:18px 0 4px">Suppress rules</h2>`;
     sup.appendChild(window.suppressRulesCard()); tri.after(sup);
+    if (window.trainingSummary && isAdmin()) { const tr = document.createElement("div"); tr.id = "cfg-train-wrap"; el.insertBefore(tr, tri); window.trainingSummary(tr); }
     if (I._err) ints.innerHTML = `<div class="empty">${esc(String(I._err))}</div>`; else paintInt(ints, I);
   };
 })();

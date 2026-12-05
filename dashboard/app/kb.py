@@ -647,7 +647,15 @@ def host_notes(subjects=None, q="", ai=False):
 
 
 def add_host_note(subject_spec, text, category="other", author="", model="", via="", note_id=None, reg=None):
-    """Add a host note, or replace note `note_id` (same subject) when given. subject_spec: {ip|mac|host|dom|subject}."""
+    """Add a host note, or replace note `note_id` when given. subject_spec: {ip|mac|host|dom|subject}; an edit with no
+    subject keeps the note's own. A person may edit any note, the AI's included: the edited note becomes theirs
+    (author user:<name>, authoritative) and the AI may no longer change or delete it."""
+    if note_id and not any(subject_spec.get(k) for k in ("ip", "mac", "host", "dom", "subject")):
+        with _db() as c:
+            r = c.execute("SELECT subject FROM host_notes WHERE id=?", (int(note_id),)).fetchone()
+        if not r:
+            raise ValueError(f"note {note_id} not found")
+        subject_spec = {"subject": r[0]}
     subj, label = resolve(**{k: subject_spec.get(k) for k in ("ip", "mac", "host", "dom", "subject")}, reg=reg)
     text = str(text or "").strip()[:MAX_TEXT]
     if not text:
@@ -657,11 +665,13 @@ def add_host_note(subject_spec, text, category="other", author="", model="", via
     now = time.time()
     with _db() as c:
         if note_id:
-            r = c.execute("SELECT subject, status FROM host_notes WHERE id=?", (int(note_id),)).fetchone()
+            r = c.execute("SELECT subject, status, author FROM host_notes WHERE id=?", (int(note_id),)).fetchone()
             if not r:
                 raise ValueError(f"note {note_id} not found")
             if author == "ai" and r[1] in ("approved", "rejected"):
                 raise ValueError(f"note {note_id} was {r[1]} by a person: the AI may not change it")
+            if author == "ai" and is_person_note(r[2]):
+                raise ValueError(f"note {note_id} was written or edited by a person: the AI may not change it")
             c.execute("UPDATE host_notes SET subject=?, label=?, category=?, text=?, author=?, model=?, via=?, updated=?, last_used=?, status=CASE WHEN ?='ai' THEN status ELSE '' END WHERE id=?",
                       (subj, label, cat, text, author, model, via, now, now, author, int(note_id)))
             _index(c, int(note_id), subj, text)
@@ -724,6 +734,11 @@ def add_ioc_notes(iocs, model="", via="event reviewer"):
         except ValueError as ex:  # limit reached or a person reviewed the note: keep going with the others
             print(f"kb: indicator note not written for {kind} {val}: {ex}", file=sys.stderr)
     return n
+
+
+def is_person_note(author):
+    """A host note written (or edited) by a person: authoritative; the AI may not change or delete it."""
+    return str(author or "").startswith("user:")
 
 
 def review_host_note(note_id, decision, by):
@@ -895,9 +910,12 @@ def put(doc):
     for i in doc.get("host_notes_delete") or []:
         try:
             with _db() as c:
-                st = c.execute("SELECT status FROM host_notes WHERE id=?", (int(i),)).fetchone()
+                st = c.execute("SELECT status, author FROM host_notes WHERE id=?", (int(i),)).fetchone()
             if st and st[0] in ("approved", "rejected"):  # reviewed by a person: the AI may not delete it
                 bad.append(f"delete {i!r}: reviewed by a person")
+                continue
+            if st and is_person_note(st[1]):  # written or edited by a person: the AI may not delete it
+                bad.append(f"delete {i!r}: written or edited by a person")
                 continue
             deleted += delete_host_note(i)
         except (ValueError, TypeError):
@@ -1099,7 +1117,7 @@ def scoped_verdicts():
         rows = c.execute(f"SELECT {','.join(_ECOLS)} FROM event_notes WHERE status='approved' AND verdict IN ('expected','benign') "
                          "AND scope NOT IN ('', '[]') AND (expires_at IS NULL OR expires_at > ?) ORDER BY ts DESC LIMIT 2000",
                          (time.time(),)).fetchall()
-    return [n for n in (_enote(r) for r in rows) if n["scope"]]
+    return [n for n in (_enote(r) for r in rows) if n["scope"] and not host_only(n["scope"])]  # a host-only scope (saved before the guard) covers nothing beyond its own event
 
 
 # second-level labels under which every registrable domain sits one label deeper (example.co.uk, example.com.au)
@@ -1224,6 +1242,29 @@ def _ti_json(ti):
     return json.dumps({"feeds": sorted({str(f)[:60] for f in ti["feeds"]})[:20], "score": float(sc) if isinstance(sc, (int, float)) else None})
 
 
+def _internal_ip(v):
+    import ipaddress
+    try:
+        a = ipaddress.ip_network(str(v).strip(), strict=False)
+    except ValueError:
+        return False
+    return not is_external(str(a.network_address))
+
+
+def host_only(scope):
+    """A scope that names nothing but a device / internal host (dev:<x>, ip:<private or site-internal address or range>):
+    every event on that host would match it, so one verdict would whitelist the whole machine. Never allowed for an
+    expected / benign verdict - it must also name what is benign (a finding kind, signature, external IP, domain,
+    process, account or port)."""
+    sc = list(scope or ())
+    return bool(sc) and all(k.startswith("dev:") or (k.startswith("ip:") and _internal_ip(k[3:])) for k in sc)
+
+
+HOST_ONLY_MSG = ("A verdict scoped only to a device or an internal IP would cover every event on that host. Also tick what is "
+                 "benign about it (the kind of finding, signature, external IP, domain, process, account or port), or untick "
+                 "everything so the verdict covers just this event and its repeats.")
+
+
 def add_event_note(eid, text, author, label="", role="admin", verdict="", scope=None, expires_days=0, ti_seen=None):
     """Notes by a User-role account start 'pending' (hidden from the AI until approved); others are approved at once.
     verdict (expected / benign / suspicious): a person's call on the event - stored in its own column and written into the
@@ -1233,6 +1274,8 @@ def add_event_note(eid, text, author, label="", role="admin", verdict="", scope=
     if verdict and verdict not in VERDICTS:
         raise ValueError("verdict must be expected, benign or suspicious")
     scope = clean_scope(scope) if verdict in SCOPE_VERDICTS else []
+    if host_only(scope):
+        raise ValueError(HOST_ONLY_MSG)
     if verdict:
         text = verdict_text(verdict, author, text, scope)
     if not eid or not text:
@@ -1355,6 +1398,8 @@ def update_event_note(note_id, text, by, role="admin", verdict=None, scope=None,
         if v and v not in VERDICTS:
             raise ValueError("verdict must be expected, benign or suspicious")
         sc = clean_scope(n["scope"] if scope is None else scope) if v in SCOPE_VERDICTS else []
+        if host_only(sc):
+            raise ValueError(HOST_ONLY_MSG)
         body = str(text or "").strip()[:MAX_TEXT]
         who = n["author"] if v == n["verdict"] else by  # a changed verdict is the editor's call
         full = verdict_text(v, who, body, sc) if v else body

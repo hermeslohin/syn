@@ -102,6 +102,12 @@
   let pop = null;
   const close = () => { pop?.remove(); pop = null; };
   const ART_ICON = { file: "📄", process: "⚙️", user: "👤", ip: "🌐", dns: "🔎", hash: "🧬", cert: "🔒" };
+  // who wrote a search and its "Why": Syn's standard look-ups are code, not a model; otherwise the planner / reviewer model
+  function qWriter(d) {
+    if (!d.writer) return "";
+    if (d.writer === "syn") return `<span class="q-by q-std" title="A standard &quot;who is on this system?&quot; search Syn runs for every event that involves an internal system. The search and its Why are written by Syn's code, not by a model.">🔧 Syn standard look-up</span> `;
+    return `<span class="q-by" title="Model that chose this search and wrote its Why">✍️ planned by ${esc(d.writer)}</span> `;
+  }
   // an AI Elasticsearch search kept as an artifact: click to open the same search in Kibana Discover
   function queryArtHtml(a) {
     const d = a.query || {}, url = window.kibanaQueryUrl?.(d) || "";
@@ -109,8 +115,8 @@
     const tip = `${d.by === "research" ? "Event research" : "Event reviewer"} search${d.index ? " of " + d.index : ""}${d.from ? ` · ${String(d.from).slice(0, 16)} → ${String(d.to || "").slice(0, 16)}` : ""}${d.approx ? " · opens an approximation (aggregations / complex clauses are not in the link)" : ""}`;
     return `<li><span class="art-k" title="${esc(tip)}">🔭 query</span> ${url ? `<button type="button" class="kib-btn" data-kib="${esc(url)}" title="${esc(tip)}: open in Kibana Discover"><code>${esc(a.value)}</code> ↗</button>` : `<code title="${esc(tip)}">${esc(a.value)}</code>`}
       ${hits ? `<span class="small muted">${esc(hits)}</span>` : ""}${d.approx ? ` <span class="small muted" title="${esc(tip)}">≈</span>` : ""} ${a.model ? aiFlare({ model: a.model, via: "Elasticsearch search", at: a.at ? new Date(a.at * 1000).toISOString() : "" }) : ""}
-      ${a.relation ? `<div class="small q-why"><b>Why:</b> ${esc(a.relation)}</div>` : ""}
-      ${d.found ? `<div class="small q-found"><b>Findings:</b> ${esc(d.found)}</div>` : ""}</li>`;
+      ${(a.relation || d.writer) ? `<div class="small q-why">${qWriter(d)}${a.relation ? `<b>Why:</b> ${esc(a.relation)}` : ""}</div>` : ""}
+      ${d.found ? `<div class="small q-found"><b>Findings:</b> ${esc(d.found)}${d.found_by ? ` <span class="q-by" title="Model that read the search results and wrote this summary">· by ${esc(d.found_by)}</span>` : d.writer ? ` <span class="q-by" title="Summary of the results (counts only: the model summary was not available)">· from the result counts</span>` : ""}</div>` : ""}</li>`;
   }
   // artifacts of a related event, known before any review: host / destination IPs plus the users, processes, files and
   // DNS names the correlation script read from the event itself (e.arts); the event reviewer's own artifacts replace same kind:value

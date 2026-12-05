@@ -33,7 +33,7 @@ what a role can't use. Hiding a button is never the protection.
 | Add / delete users, reset passwords, change roles, assign devices | ✓ | ✗ | ✗ |
 | Integrations (Elasticsearch, UniFi, web search): view and change | ✓ | ✗ | ✗ |
 | Audit log (More → Audit log): read, set its Elasticsearch key | ✓ | ✗ | ✗ |
-| Model-training status page (`/training`, written by the training tools into the state folder) | ✓ | ✗ | ✗ |
+| Model training (Settings ▸ Model training `#/training`, `/api/training`, the summary on Configuration; read from `state/training.db`, written by the training collector on the host) | ✓ | ✗ | ✗ |
 | Auto-close settings, review-job schedule, "Run now" / Pause, event research limits, reopen auto-closed | ✓ | ✗ | ✗ |
 | AI providers and API keys, AI models (event reviewer / review job, event research, chat), Elasticsearch-search switches (event reviewer, event research and Ask AI), notes per event | ✓ | ✗ | ✗ |
 

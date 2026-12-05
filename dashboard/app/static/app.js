@@ -1687,7 +1687,7 @@ function busyPill(on, text) {
 // while the data downloads, then updates it in place (rerender): no blank "Loading…" page.
 // Pages that never read the time range data (S.snap / risk / issues / acks): on first load they render straight away, in parallel with
 // the range download, instead of waiting for it. Their own data comes from their own endpoints.
-const SNAP_FREE = new Set(["aireview", "aiconfig"]);
+const SNAP_FREE = new Set(["aireview", "aiconfig", "training"]);
 const curView = () => (location.hash.replace(/^#\/?/, "").split("?")[0] || "").split("/")[0];
 async function loadSnap(id) {
   const soft = !!S.snap && $("#main").childElementCount > 0 && !$("#main > .loading:only-child");

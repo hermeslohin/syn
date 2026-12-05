@@ -30,6 +30,27 @@
     + (n.status ? `<button type="button" class="kb-hrev" data-act="clear" data-id="${esc(n.id)}" title="Undo: back to not reviewed">↺</button>` : "");
   document.addEventListener("click", (e) => { const b = e.target.closest(".kb-hrev"); if (!b) return; e.preventDefault(); e.stopPropagation(); b.disabled = true;
     apiPost("/api/kb/host", { action: b.dataset.act, id: +b.dataset.id }).then(() => rerender(), (er) => { b.disabled = false; alert(er.message); }); }, true);
+  // ✎ Edit on any host / device / IP / domain / certificate note, the AI's included: the edited note becomes the editor's
+  // (👤, authoritative) and the AI may no longer change or delete it (kb.add_host_note).
+  const HN = new Map();  // id -> note, filled as notes are drawn
+  const hnEditBtn = (n) => { HN.set(+n.id, n); return `<button type="button" class="kb-hedit" data-id="${esc(n.id)}" title="${n.author === "ai" || n.author === SYS ? "Edit this note. It becomes your note: authoritative for the AI, which may no longer change or delete it." : "Edit this note"}" aria-label="Edit note">✎</button>`; };
+  document.addEventListener("click", (e) => { const b = e.target.closest(".kb-hedit"); if (!b) return; e.preventDefault(); e.stopPropagation();
+    const n = HN.get(+b.dataset.id), box = b.closest(".kb-note"); if (!n || !box || box.querySelector(".kb-hform")) return;
+    const reload = () => { const k = box.closest(".kb-card"); if (k?._load) return k._load(); if (epop?._for) return erender(epop._for); rerender(); };
+    const f = document.createElement("form"); f.className = "kb-hform"; f.style.marginTop = "6px";
+    const cat = document.createElement("select"); cat.className = "kb-cat"; cat.setAttribute("aria-label", "Category");
+    CATS.forEach((x) => { const o = document.createElement("option"); o.textContent = x; o.selected = x === n.category; cat.append(o); });
+    const ta = document.createElement("textarea"); ta.className = "kb-text"; ta.rows = 4; ta.maxLength = 2000; ta.style.width = "100%"; ta.value = n.text || ""; ta.setAttribute("aria-label", "Note text");
+    const sv = document.createElement("button"); sv.type = "submit"; sv.textContent = "Save";
+    const cx = document.createElement("button"); cx.type = "button"; cx.textContent = "Cancel";
+    const hint = document.createElement("span"); hint.className = "small muted";
+    hint.textContent = n.author === "ai" || n.author === SYS ? " Saving makes it your note: authoritative, and the AI will no longer change or delete it." : "";
+    const row = document.createElement("div"); row.style.marginTop = "4px"; row.append(sv, " ", cx, hint);
+    f.append(cat, ta, row); const tv = box.querySelector(".kb-text-v"); if (tv) tv.hidden = true; box.append(f); ta.focus();
+    cx.onclick = () => { f.remove(); if (tv) tv.hidden = false; };
+    f.onsubmit = (ev) => { ev.preventDefault(); const t = ta.value.trim(); if (!t) return; sv.disabled = cx.disabled = true;
+      apiPost("/api/kb/host", { action: "add", id: n.id, category: cat.value, text: t }).then(reload, (er) => { sv.disabled = cx.disabled = false; alert(er.message); }); };
+  }, true);
 
   /* artifact chips under a note: the things the AI matches events against when it picks notes (⚙️ process / file, 🌐 IP, 🔎 DNS name, 👤 account, 🔌 port) */
   const AK = { proc: ["⚙️", "process / file"], ip: ["🌐", "IP address"], dns: ["🔎", "DNS name"], user: ["👤", "account"], port: ["🔌", "port"],
@@ -46,11 +67,15 @@
     const w = kind === "dns" && v.startsWith("*.");
     return `<label class="art-chip kb-scope-it" title="${esc(w ? `DNS name ${v.slice(2)} and every name under it` : nm)}"><input type="checkbox" class="${cls}" value="${esc(k)}"${checked ? " checked" : ""}> ${ic} <code>${esc(v)}</code></label>`; };
   // live explanation of the ticked scope: ticks combine with AND (an event must show every one)
+  // same rule as kb.host_only: device / internal-IP keys alone would cover every event on the host
+  const privIp = (v) => /^(10\.|127\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/.test(v);
+  const hostOnly = (keys) => keys.length > 0 && keys.every((k) => k.startsWith("dev:") || (k.startsWith("ip:") && privIp(k.slice(3))));
   const scopeMsg = (keys, ti) => {
     const nm = (k) => k.slice(k.indexOf(":") + 1), dns = keys.filter((k) => k.startsWith("dns:"));
     const wild = dns.filter((k) => k.startsWith("dns:*.")).map((k) => k.slice(6));
     const doms = dns.filter((k) => !(!k.startsWith("dns:*.") && wild.some((w) => k.slice(4) === w || k.slice(4).endsWith("." + w))));
     const out = [];
+    if (hostOnly(keys)) return [["warn block", "⛔ Only the host is ticked: this would mark every event on it benign. Also tick what is benign (the kind of finding, signature, external IP, domain, process, account or port), or untick everything to cover just this event."]];
     if (!keys.length) out.push(["", "Nothing ticked: the verdict covers this event and its repeats only."]);
     else if (keys.length === 1) out.push(["", keys[0].startsWith("dev:") ? `Covers every event on device ${nm(keys[0])}.` : `Covers any event that shows ${nm(keys[0])}, on any device.`]);
     else out.push(["", `AND: covers only events that show ALL of ${keys.map(nm).join(" + ")}. Each extra tick narrows the verdict.`]);
@@ -61,6 +86,8 @@
     return out;
   };
   const showScopeMsg = (box, keys, ti) => { if (!box) return;
+    const save = box.closest(".note-pop, .sn-form, form, .sn-editbox, .sn-addbox")?.querySelector(".kb-save, button[type=submit]");
+    if (save) { save.disabled = hostOnly(keys); save.title = save.disabled ? "Tick more than the host first" : ""; }
     box.replaceChildren(...scopeMsg(keys, ti).map(([cls, t]) => { const d = document.createElement("div"); d.textContent = t; if (cls) d.style.color = "var(--warn, #e0a030)"; return d; })); };
   // expiry: an unused note is deleted after the days set in AI pipeline configuration > Note expiry; each use restarts the clock
   const expTxt = (n) => {
@@ -78,26 +105,71 @@
     const n = ns.reduce((a, b) => ((b.expires || 0) > (a.expires || 0) ? b : a), ns[0]);
     return expTxt(n).replace('title="', `title="${ns.length > 1 ? esc(`Entry kept while any of its ${ns.length} notes is in use; this is the last to expire. `) : ""}`); };
   const expCol = { k: "expires", t: "Expires", fmt: (v, r) => grpExp(r), sort: (r) => r.expires || Infinity };
+  // who wrote a note: "ai" (+ model), "netmon" = Syn's correlation profile (counted, no AI), anything else = a person
+  const SYS = "netmon", isPerson = (n) => n.author !== "ai" && n.author !== SYS;
   const by = (n) => (n.author === "ai" ? aiFlare({ model: n.model, via: n.via || "AI host notes", at: n.updated ? new Date(n.updated * 1000).toISOString() : "" })
+    : n.author === SYS ? `<span class="kb-user kb-sys" title="Written automatically by Syn${n.via ? " (" + esc(n.via) + ")" : ""}: counted from the correlation, not by AI or a person">⚙️ Syn</span>`
     : `<span class="kb-user" title="Written by a person">👤 ${esc(String(n.author || "").replace(/^user:/, ""))}</span>`);
+
+  /* ---------- note filter (host / device notes, IP / DNS / certificate notes): who wrote it, review, category, text ---------- */
+  const aKey = (n) => (n.author === "ai" ? "ai:" + (n.model || "") : String(n.author || ""));
+  const aName = (k) => k.startsWith("ai:") ? (k.slice(3).replace(/^.*\//, "").replace(/-(qat|gguf|instruct)$/i, "") || "AI (model not recorded)")
+    : k === SYS ? "Syn correlation profile" : k.replace(/^user:/, "");
+  const byOk = (n, a) => !a || (a === "ai" ? n.author === "ai" : a === "person" ? isPerson(n) : aKey(n) === a);
+  const noteOk = (n, f) => byOk(n, f.a) && (!f.s || (f.s === "none" ? !n.status : n.status === f.s)) && (!f.c || n.category === f.c)
+    && (!f.q || f.q.toLowerCase().split(/\s+/).filter(Boolean).every((w) => `${n.text} ${n.category} ${aName(aKey(n))} ${n.via || ""} ${(n.artifacts || []).join(" ")}`.toLowerCase().includes(w)));
+  S._kbF = S._kbF || {};  // author / review / category picks follow you from host to host (text search is per card)
+  const authorOpts = (ns, a, all = "Everyone") => {
+    const ks = [...new Set(ns.map(aKey))], cnt = (p) => ns.filter(p).length;
+    const o = (v, t, n) => `<option value="${esc(v)}"${a === v ? " selected" : ""}>${esc(t)} (${n})</option>`, one = (k) => o(k, aName(k), cnt((n) => aKey(n) === k));
+    const ai = ks.filter((k) => k.startsWith("ai:")).sort(), ppl = ks.filter((k) => !k.startsWith("ai:") && k !== SYS).sort();
+    return `<option value="">${esc(all)} (${ns.length})</option>`
+      + (ai.length ? `<optgroup label="✨ AI">${ai.length > 1 ? o("ai", "Any AI model", cnt((n) => n.author === "ai")) : ""}${ai.map(one).join("")}</optgroup>` : "")
+      + (ppl.length ? `<optgroup label="👤 People">${ppl.length > 1 ? o("person", "Any person", cnt(isPerson)) : ""}${ppl.map(one).join("")}</optgroup>` : "")
+      + (ks.includes(SYS) ? `<optgroup label="⚙️ Automatic">${one(SYS)}</optgroup>` : "");
+  };
+  // bar: filter controls above a note list; draw(list of matching notes) redraws the list only, so typing keeps focus
+  const mountNoteFilter = (bar, ns, draw) => {
+    const g = S._kbF, f = { q: bar._q || "" };
+    ["a", "s", "c"].forEach((k) => { f[k] = g[k] && ns.some((n) => noteOk(n, { [k]: g[k] })) ? g[k] : ""; });  // a pick this list can't match starts blank here
+    const go = () => { const m = ns.filter((n) => noteOk(n, f)); draw(m, f.a || f.s || f.c || f.q ? m.length : null);
+      const x = bar.querySelector(".kbf-x"); if (x) x.hidden = !(f.a || f.s || f.c || f.q); };
+    if (ns.length < 2) { bar.innerHTML = ""; return go(); }
+    const cnt = (p) => ns.filter(p).length, cats = [...new Set(ns.map((n) => n.category).filter(Boolean))].sort();
+    const st = [["none", "Not reviewed", (n) => !n.status], ["approved", "✓ Accepted", (n) => n.status === "approved"], ["rejected", "✕ Rejected", (n) => n.status === "rejected"]].filter(([, , p]) => cnt(p));
+    bar.innerHTML = `<div class="kb-filt">
+      <select class="kbf-a" aria-label="Written by" title="Show only notes written by this AI model, person or Syn">${authorOpts(ns, f.a)}</select>
+      ${st.length > 1 ? `<select class="kbf-s" aria-label="Review"><option value="">Any review</option>${st.map(([v, t, p]) => `<option value="${v}"${f.s === v ? " selected" : ""}>${t} (${cnt(p)})</option>`).join("")}</select>` : ""}
+      ${cats.length > 1 ? `<select class="kbf-c" aria-label="Category"><option value="">Any category</option>${cats.map((c) => `<option value="${esc(c)}"${f.c === c ? " selected" : ""}>${esc(c)} (${cnt((n) => n.category === c)})</option>`).join("")}</select>` : ""}
+      <input type="search" class="kbf-q" placeholder="Filter notes…" aria-label="Filter notes by text or artifact" value="${esc(f.q)}">
+      <button type="button" class="kbf-x" title="Show every note" hidden>✕ Clear</button></div>`;
+    const on = (sel, k) => { const e = bar.querySelector(sel); if (e) e.addEventListener("change", () => { f[k] = g[k] = e.value; go(); }); };
+    on(".kbf-a", "a"); on(".kbf-s", "s"); on(".kbf-c", "c");
+    bar.querySelector(".kbf-q").addEventListener("input", (e) => { f.q = bar._q = e.target.value.trim(); go(); });
+    bar.querySelector(".kbf-x").addEventListener("click", () => { f.a = f.s = f.c = f.q = g.a = g.s = g.c = bar._q = ""; bar.querySelectorAll("select").forEach((x) => (x.value = "")); bar.querySelector(".kbf-q").value = ""; go(); });
+    go();
+  };
 
   /* ---------- host / device notes card ---------- */
   // subjects: every subject whose notes belong on this page; primary: where a new note is stored
   window.kbCard = (subjects, primary) => {
-    const c = card(`Notes <span class="kb-n muted small"></span>`, `<div class="kb-list"><div class="loading inline">Loading notes…</div></div>
+    const c = card(`Notes <span class="kb-n muted small"></span>`, `<div class="kb-fbar"></div><div class="kb-list"><div class="loading inline">Loading notes…</div></div>
       <form class="kb-form"><select class="kb-cat" aria-label="Category">${CATS.map((x) => `<option${x === "other" ? " selected" : ""}>${x}</option>`).join("")}</select>
       <textarea class="kb-text" rows="2" maxlength="2000" placeholder="Add a note about this device (role, what is normal, decisions)…"></textarea>
       <button type="submit">Add note</button></form>
-      <div class="small muted">AI runs read these notes before judging this device and add what they learn (✨). Notes by people (👤) and notes a defender or admin has accepted (✓) are authoritative; rejected notes (✕) are kept but never sent to the AI.</div>`, "kb-card");
+      <div class="small muted">AI runs read these notes before judging this device and add what they learn (✨). Notes by people (👤) and notes a defender or admin has accepted (✓) are authoritative; ✎ edits any note, and an edited AI note becomes yours (authoritative, and the AI no longer changes it); rejected notes (✕) are kept but never sent to the AI.</div>`, "kb-card");
     const list = c.querySelector(".kb-list");
     const load = () => api("/api/kb/host?s=" + encodeURIComponent(subjects.filter(Boolean).join(","))).then((d) => {
-      const ns = d.notes || [];
-      c.querySelector(".kb-n").textContent = ns.length ? `(${ns.length})` : "";
-      list.innerHTML = ns.length ? ns.map((n) => `<div class="kb-note${n.status === "rejected" ? " kb-st-rejected" : ""}"><div class="kb-meta"><span class="badge">${esc(n.category)}</span> ${by(n)} ${hnBadge(n)}${hnBtns(n)}
+      const ns = d.notes || [], bar = c.querySelector(".kb-fbar");
+      if (!ns.length) { bar.innerHTML = ""; c.querySelector(".kb-n").textContent = "";
+        list.innerHTML = `<div class="empty">No notes yet. The AI adds notes as it learns about this device; you can add your own below.</div>`; return; }
+      mountNoteFilter(bar, ns, (m, shown) => {
+      c.querySelector(".kb-n").textContent = shown == null ? `(${ns.length})` : `(${shown} of ${ns.length})`;
+      list.innerHTML = m.length ? m.map((n) => `<div class="kb-note${n.status === "rejected" ? " kb-st-rejected" : ""}"><div class="kb-meta"><span class="badge">${esc(n.category)}</span> ${by(n)} ${hnBadge(n)}${hnBtns(n)}${hnEditBtn(n)}
           <span class="muted small" title="${esc(n.ts ? "Created " + when(n.ts) : "")}">${esc(when(n.updated))}${subjects.length > 1 && n.subject !== primary ? " · " + esc(n.subject) : ""}</span> ${expTxt(n)}
           <button type="button" class="kb-del" data-id="${esc(n.id)}" title="Delete this note" aria-label="Delete note">✕</button></div>
           <div class="kb-text-v">${esc(n.text)}</div>${artChips(n)}</div>`).join("")
-        : `<div class="empty">No notes yet. The AI adds notes as it learns about this device; you can add your own below.</div>`;
+        : `<div class="empty">No note matches this filter.</div>`; });
     }).catch((e) => { list.innerHTML = `<div class="empty">Notes unavailable: ${esc(e.message)}</div>`; });
     c.addEventListener("click", (e) => {
       const b = e.target.closest(".kb-del"); if (!b) return;
@@ -109,6 +181,7 @@
       const t = c.querySelector(".kb-text"), txt = t.value.trim(); if (!txt) return;
       apiPost("/api/kb/host", { action: "add", subject: primary, category: c.querySelector(".kb-cat").value, text: txt }).then(() => { t.value = ""; load(); }, (er) => alert(er.message));
     });
+    c._load = load;
     load();
     return c;
   };
@@ -145,9 +218,25 @@
     el.insertAdjacentHTML("beforeend", kpis([["Signatures with notes", groups.length], ["Notes", all.length],
       ["Expected / benign", all.filter((n) => n.verdict === "expected" || n.verdict === "benign").length], ["Suspicious", all.filter((n) => n.verdict === "suspicious").length],
       ["Awaiting approval", all.filter((n) => n.status === "pending").length]]));
-    el.insertAdjacentHTML("beforeend", `<div class="sn-tools" style="display:flex;gap:8px;flex-wrap:wrap;margin:0 0 12px"><input type="search" class="sn-q" placeholder="Filter by signature, note text or author…" aria-label="Filter" style="flex:1;min-width:200px;max-width:420px">
-      <select class="sn-ty" aria-label="Note type"><option value="">All types</option>${CT.filter(([t]) => groups.some((g) => g.type === t)).map(([t, nm]) => `<option value="${esc(t)}">${esc(nm)} (${groups.filter((g) => g.type === t).length})</option>`).join("")}</select></div><div class="sn-list"></div>`);
-    const list = el.querySelector(".sn-list"), qi = el.querySelector(".sn-q"), ty = el.querySelector(".sn-ty");
+    // filter bar (same as the host / IP / DNS note filters): who wrote it, verdict, review, how wide the verdict reaches, type, text
+    const priv = (ip) => /^(10\.|127\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.)/.test(ip);
+    const reach = (n) => !n.scope?.length ? "event" : n.scope.every((k) => k.startsWith("dev:") || (k.startsWith("ip:") && priv(k.slice(3)))) ? "host" : "art";
+    const vOf = (n) => n.verdict || "none", sOf = (n) => n.status || "approved", eOf = (n) => (n.verdict && n.expired ? "expired" : "live");
+    const FD = [["by", "Written by", (n) => String(n.author || ""), (v) => "👤 " + v.replace(/^user:/, ""), "Everyone"],
+      ["v", "Verdict", vOf, (v) => ({ expected: "✅ Expected", benign: "🟢 Benign", suspicious: "⚠️ Suspicious", none: "No verdict (plain note)" })[v] || v, "Any verdict"],
+      ["r", "Applies to", reach, (v) => ({ event: "Its own event only", art: "Events with its artifacts", host: "⚠️ Every event on a host" })[v], "Any reach"],
+      ["s", "Review", sOf, (v) => ({ approved: "✓ Approved", pending: "⏳ Awaiting approval", rejected: "✕ Rejected" })[v] || v, "Any review"],
+      ["e", "Expiry", eOf, (v) => (v === "expired" ? "Expired verdicts" : "Still counting"), "Any expiry"]];
+    const g = (S._kbF.ev = S._kbF.ev || {});
+    FD.forEach(([k, , f]) => { if (g[k] && !all.some((n) => f(n) === g[k])) g[k] = ""; });
+    const sel = ([k, lab, f, nm, any]) => { const vs = [...new Set(all.map(f))].sort(); if (vs.length < 2 && !g[k]) return "";
+      return `<select class="sn-f" data-k="${k}" aria-label="${esc(lab)}" title="${esc(lab)}"><option value="">${esc(any)} (${all.length})</option>${vs.map((v) => `<option value="${esc(v)}"${g[k] === v ? " selected" : ""}>${esc(nm(v))} (${all.filter((n) => f(n) === v).length})</option>`).join("")}</select>`; };
+    el.insertAdjacentHTML("beforeend", `<div class="kb-filt sn-tools" style="margin:0 0 12px"><input type="search" class="sn-q" placeholder="Filter by signature, note text, artifact or author…" aria-label="Filter" style="flex:1;min-width:200px;max-width:420px">
+      ${FD.map(sel).join("")}
+      <select class="sn-ty" aria-label="Note type"><option value="">All types</option>${CT.filter(([t]) => groups.some((g) => g.type === t)).map(([t, nm]) => `<option value="${esc(t)}">${esc(nm)} (${groups.filter((g) => g.type === t).length})</option>`).join("")}</select>
+      <button type="button" class="sn-x" hidden title="Show every note">✕ Clear</button></div><div class="sn-list"></div>`);
+    const list = el.querySelector(".sn-list"), qi = el.querySelector(".sn-q"), ty = el.querySelector(".sn-ty"), xb = el.querySelector(".sn-x");
+    const pass = (n) => FD.every(([k, , f]) => !g[k] || f(n) === g[k]);
     const canEdit = (n) => !U || n.author === me;
     const sevOf = (x) => (x.severity <= 1 ? "high" : x.severity === 2 ? "medium" : "low");
     const noteHtml = (n, sig) => `<div class="kb-note kb-st-${esc(n.status || "approved")}" data-id="${esc(n.id)}" data-sig="${esc(sig)}">
@@ -158,8 +247,9 @@
       <div class="kb-text-v">${esc(n.body || (n.verdict ? "" : n.text)) || `<span class="muted">(no reason given)</span>`}</div>${vTi(n)}
       ${n.scope?.length ? `<div class="small muted" title="Any event that shows all of these artifacts gets this verdict">Applies to any event with all of:</div>` : ""}${artChips(n)}</div>`;
     const draw = () => {
-      const q = qi.value.trim().toLowerCase(), t = ty.value;
-      const gs = groups.filter((g) => !t || g.type === t).map((g) => ({ ...g, notes: q && !g.sig.toLowerCase().includes(q) ? g.notes.filter((n) => `${n.body} ${n.text} ${n.author} ${n.label} ${n.verdict}`.toLowerCase().includes(q)) : g.notes })).filter((g) => g.notes.length);
+      const q = qi.value.trim().toLowerCase(), t = ty.value, on = !!(q || t || FD.some(([k]) => g[k]));
+      xb.hidden = !on;
+      const gs = groups.filter((g) => !t || g.type === t).map((x) => ({ ...x, notes: (q && !x.sig.toLowerCase().includes(q) ? x.notes.filter((n) => `${n.body} ${n.text} ${n.author} ${n.label} ${n.verdict} ${(n.scope || []).join(" ")} ${(n.artifacts || []).join(" ")}`.toLowerCase().includes(q)) : x.notes).filter(pass) })).filter((x) => x.notes.length);
       const grp = (g) => { const x = g.type === "ids" ? live[g.sig] : null;
         return `<div class="sn-group" data-type="${esc(g.type)}" style="border-top:1px solid var(--border);padding:8px 0">
           <div class="kb-meta"><b class="mono" style="word-break:break-word">${esc(g.sig)}</b> <span class="badge">${g.notes.length} note${g.notes.length === 1 ? "" : "s"}</span>
@@ -171,7 +261,8 @@
         m.textContent = groups.length ? "No notes match the filter." : "No event notes yet. Use the 📝 button next to any event's Related count to add one."; list.append(m); return; }
       CT.forEach(([type, nm]) => { const mine = gs.filter((g) => g.type === type); if (!mine.length) return;
         const all_ = groups.filter((g) => g.type === type), nn = new Set(all_.flatMap((g) => g.notes.map((n) => n.id))).size;
-        const c = card(`${esc(nm)} (${all_.length} · ${nn} note${nn === 1 ? "" : "s"})`, mine.map(grp).join(""), "sn-card");
+        const sn = new Set(mine.flatMap((g) => g.notes.map((n) => n.id))).size;
+        const c = card(`${esc(nm)} (${on ? `${mine.length} of ${all_.length} · ${sn} of ${nn}` : `${all_.length} · ${nn}`} note${nn === 1 ? "" : "s"})`, mine.map(grp).join(""), "sn-card");
         c.id = "sn-" + type; c.dataset.type = type; list.appendChild(c); });
     };
     const find = (id) => all.find((n) => n.id === id);
@@ -189,6 +280,8 @@
         <div style="margin-top:6px"><button type="submit">Save</button> <button type="button" class="sn-cancel">Cancel</button>
         ${U ? `<span class="small muted">Your edit goes back to a network defender or admin for approval.</span>` : (n.status === "pending" ? `<span class="small muted">Still awaiting approval after the edit.</span>` : "")}</div></form>`; };
     qi.addEventListener("input", draw); ty.addEventListener("change", draw);
+    el.querySelectorAll(".sn-f").forEach((x) => x.addEventListener("change", () => { g[x.dataset.k] = x.value; draw(); }));
+    xb.addEventListener("click", () => { FD.forEach(([k]) => (g[k] = "")); qi.value = ""; ty.value = ""; el.querySelectorAll(".sn-f").forEach((x) => (x.value = "")); draw(); });
     const snMsg = (f) => showScopeMsg(f.querySelector(".sn-and"), [...f.querySelectorAll(".sn-cb:checked")].map((x) => x.value), false);
     list.addEventListener("change", (e) => { const v = e.target.closest(".sn-v"); if (v) v.closest(".sn-form").querySelector(".sn-scope").hidden = !["expected", "benign"].includes(v.value);
       const cb = e.target.closest(".sn-cb"); if (cb) snMsg(cb.closest(".sn-form")); });
@@ -276,7 +369,13 @@
   window.netNotesSections = async (el) => {
     const redraw = () => { el.innerHTML = ""; window.netNotesSections(el); };
     el.insertAdjacentHTML("beforeend", `<h1 id="notes-section" style="margin-top:28px;padding-top:14px;border-top:1px solid var(--border)">Notes: IPs, domains and TLS certificates</h1><div class="sub">Every external (public) IP address, DNS name and TLS certificate that has a note: what it is, who runs it and why this network talks to it. The event reviewer and event research write them as they find out, people can add or delete them, and both read them when deciding whether activity is benign or expected. Events show the notes on the IPs, domains (including parent-domain notes) and certificates they carry. 🔍 searches an entry in Elasticsearch. An entry whose notes have all timed out is deleted.</div>`);
-    const d = await api("/api/kb/internet"), rows = d.ips || [];
+    const [d, dd, cd] = await Promise.all([api("/api/kb/internet"), api("/api/kb/dns").catch(() => ({ domains: [] })), api("/api/kb/certs").catch(() => ({ certs: [] }))]);
+    // "Written by" narrows all three lists to entries with a note by that AI model / person / Syn, and shows that author's latest note
+    const every = [...(d.ips || []), ...(dd.domains || []), ...(cd.certs || [])].flatMap((r) => r.notes || []), na = every.some((n) => byOk(n, S._kbF.na)) ? S._kbF.na || "" : "";
+    const narrow = (rs) => !na ? rs : rs.map((r) => { const ns = (r.notes || []).filter((n) => byOk(n, na)); return ns.length ? { ...r, notes: ns, n: ns.length } : null; }).filter(Boolean);
+    if (every.length) { el.insertAdjacentHTML("beforeend", `<div class="kb-filt" style="margin:0 0 12px"><label class="small">Written by <select class="kbf-na" aria-label="Notes written by" title="Show only IPs, domains and certificates with a note by this AI model, person or Syn">${authorOpts(every, na, "Everyone")}</select></label>${na ? ` <span class="muted small">Notes column counts only that author's notes</span>` : ""}</div>`);
+      el.querySelector(".kbf-na").addEventListener("change", (e) => { S._kbF.na = e.target.value; const y = scrollY; redraw(); setTimeout(() => scrollTo(0, y), 0); }); }
+    const rows = narrow(d.ips || []);
     el.insertAdjacentHTML("beforeend", kpis([["IPs with notes", rows.filter((r) => !r.range).length], ["CIDR ranges", rows.filter((r) => r.range).length], ["Notes", rows.reduce((a, r) => a + r.n, 0)], ["By AI", rows.filter((r) => r.notes.some((n) => n.author === "ai")).length], ["With a person's note", rows.filter((r) => r.notes.some((n) => n.author !== "ai")).length]]));
     el.appendChild(card("Add a note about an external IP or CIDR range (covers every address in it)", `<form class="kb-form" id="inForm"><input class="kb-ip mono" placeholder="8.8.8.8 or 203.0.113.0/24" aria-label="External IP or CIDR range" size="22"><select class="kb-cat" aria-label="Category">${CATS.map((x) => `<option${x === "other" ? " selected" : ""}>${x}</option>`).join("")}</select><textarea class="kb-text" rows="2" maxlength="2000" placeholder="What is this address, who runs it, why do we talk to it?"></textarea><button type="submit">Add note</button></form>`));
     el.querySelector("#inForm").addEventListener("submit", (e) => { e.preventDefault();
@@ -291,7 +390,7 @@
       expCol, { k: "updated", t: "Updated", fmt: (v) => esc(when(v)) }], rows, { sort: "updated", filter: true, onclick: (r) => go("netnotes/" + encodeURIComponent(r.ip)) })
       : `<div class="empty">No external IP has a note yet. The event reviewer and event research add them as they investigate; you can add one above.</div>`));
     // ---- DNS notes: frequent DNS patterns by domain or subdomain (the event reviewer and event research write them, people can too)
-    const dd = await api("/api/kb/dns").catch(() => ({ domains: [] })), drows = dd.domains || [];
+    const drows = narrow(dd.domains || []);
     el.insertAdjacentHTML("beforeend", `<h2 style="margin:18px 0 6px">DNS notes</h2>`);
     el.insertAdjacentHTML("beforeend", kpis([["Domains with notes", drows.length], ["Notes", drows.reduce((a, r) => a + r.n, 0)], ["Subdomains", drows.filter((r) => r.parent).length], ["By AI", drows.filter((r) => r.notes.some((n) => n.author === "ai")).length]]));
     el.appendChild(card("Add a DNS note", `<form class="kb-form" id="dnsForm"><input class="kb-dom mono" placeholder="example.com, *.example.com or sub.example.com" aria-label="Domain or subdomain" size="30"><select class="kb-cat" aria-label="Category">${CATS.map((x) => `<option${x === "other" ? " selected" : ""}>${x}</option>`).join("")}</select><textarea class="kb-text" rows="2" maxlength="2000" placeholder="What is this DNS name, who queries it and how often, is it normal? A note on a domain also covers its subdomains; a note on a subdomain covers only that name."></textarea><button type="submit">Add note</button></form><div class="small muted">The event reviewer and the research job read these when judging DNS activity, and add their own as they find recurring patterns (✨).</div>`));
@@ -307,7 +406,7 @@
       expCol, { k: "updated", t: "Updated", fmt: (v) => esc(when(v)) }], drows, { sort: "updated", filter: true, onclick: (r) => go("netnotes/" + encodeURIComponent("dom:" + r.domain)) })
       : `<div class="empty">No DNS notes yet. The event reviewer and event research add them when they see a recurring domain; you can add one above.</div>`));
     // ---- TLS certificates (artifacts by SHA-256 fingerprint); add one with 📝 in the Certificates table above or on a certificate's page
-    const cd = await api("/api/kb/certs").catch(() => ({ certs: [] })), crows = cd.certs || [], CS = S.snap?.raw?.tls?.certs || [];
+    const crows = narrow(cd.certs || []), CS = S.snap?.raw?.tls?.certs || [];
     const cinfo = (sha) => CS.find((x) => x.sha256 === sha);
     el.insertAdjacentHTML("beforeend", `<h2 style="margin:18px 0 6px">TLS certificate notes</h2>`);
     el.appendChild(card(`TLS certificates (${crows.length})`, crows.length ? table(null, [
@@ -454,15 +553,13 @@
     epop.innerHTML = `<div class="rel-head"><b>Notes on ${esc(what)}</b> <span class="muted small mono">${esc(what === "TLS certificate" ? v.slice(0, 16) + "…" : v)}</span>${srch(sk, v)}${page}<button type="button" class="rel-x" aria-label="Close">✕</button></div>
       <div class="note-body"><div class="loading inline">Loading notes…</div></div>`;
     epop.querySelector(".rel-x").onclick = eclose;
-    const noteHtml = (n, scope) => `<div class="kb-note${n.status === "rejected" ? " kb-st-rejected" : ""}"><div class="kb-meta">${by(n)} ${hnBadge(n)}${hnBtns(n)} <span class="muted small" title="${esc(n.ts ? "Created " + when(n.ts) : "")}">${esc(when(n.updated))}</span> ${expTxt(n)}
+    const noteHtml = (n, scope) => `<div class="kb-note${n.status === "rejected" ? " kb-st-rejected" : ""}"><div class="kb-meta">${by(n)} ${hnBadge(n)}${hnBtns(n)}${hnEditBtn(n)} <span class="muted small" title="${esc(n.ts ? "Created " + when(n.ts) : "")}">${esc(when(n.updated))}</span> ${expTxt(n)}
           ${scope ? `<a class="badge" href="${covLink(n.subject)}" title="Written on a wider scope; applies to ${esc(v)} too">${isDns ? "*." : ""}${esc(scope)}</a>` : ""}
           <button type="button" class="kb-del" data-id="${esc(n.id)}" aria-label="Delete note" title="Delete">✕</button></div><div class="kb-text-v">${esc(n.text)}</div>${artChips(n)}</div>`;
     Promise.all([api("/api/kb/host?s=" + encodeURIComponent(subj)),
       (isDns || isIp) ? api("/api/kb/covering?" + (isDns ? "dom=" : "ip=") + encodeURIComponent(v)).catch(() => ({ covering: [] })) : Promise.resolve({ covering: [] })]).then(([d, cv]) => {
       const ns = d.notes || [], cov = cv.covering || [];
-      epop.querySelector(".note-body").innerHTML = `
-        ${ns.map((n) => noteHtml(n, "")).join("") || `<div class="muted small">No notes on this ${esc(what)} yet.</div>`}
-        ${cov.length ? `<div class="small muted" style="margin:8px 0 2px">Also applies: notes on ${isDns ? "parent domains" : "address ranges"} that cover ${esc(v)}</div>${cov.map((r) => noteHtml(r.note, r.scope)).join("")}` : ""}
+      epop.querySelector(".note-body").innerHTML = `<div class="kb-fbar"></div><div class="kb-plist"></div>
         <textarea class="kb-text" rows="3" maxlength="2000" placeholder="e.g. Known CDN / expected contact. / Flag if seen talking to other hosts."></textarea>
         ${sc.length > 1 ? `<div class="kb-scope-row small" style="margin:4px 0"><label>Applies to <select class="kb-scope" aria-label="Note scope">${sc.map((o) => `<option value="${esc(o.s)}">${esc(o.t)}</option>`).join("")}</select></label>
           <input class="kb-cidr mono" placeholder="${isIp ? esc(v.split(".").slice(0, 2).join(".")) + ".0.0/12" : ""}" aria-label="CIDR range" size="18" style="display:none"></div>` : ""}
@@ -470,6 +567,14 @@
         <div class="small muted">${isDns ? "A note on a parent domain (*.example.com) covers every subdomain under it; the event reviewer and event research read it for all of them."
           : isIp ? "A note on a CIDR range covers every address in it; the event reviewer and event research read it for each of them."
           : subj.startsWith("art:") ? "The event reviewer reads these notes when it decides whether events are related and which artifacts matter." : `Treated the same as device notes: the AI reads these before judging traffic to/from this ${esc(what)}.`}</div>`;
+      const pbar = epop.querySelector(".kb-fbar"); pbar._q = epop._q || "";
+      mountNoteFilter(pbar, [...ns, ...cov.map((r) => r.note)], (m, shown) => { epop._q = pbar._q; const ok = new Set(m), cv2 = cov.filter((r) => ok.has(r.note));
+        epop.querySelector(".kb-plist").innerHTML = `${ns.filter((n) => ok.has(n)).map((n) => noteHtml(n, "")).join("") || `<div class="muted small">${ns.length ? "No note on it matches this filter." : `No notes on this ${esc(what)} yet.`}</div>`}
+        ${cv2.length ? `<div class="small muted" style="margin:8px 0 2px">Also applies: notes on ${isDns ? "parent domains" : "address ranges"} that cover ${esc(v)}</div>${cv2.map((r) => noteHtml(r.note, r.scope)).join("")}` : ""}`;
+        epop.querySelectorAll(".kb-plist .kb-del").forEach((x) => x.onclick = () => {
+          if (!confirm("Delete this note?")) return;
+          apiPost("/api/kb/host", { action: "delete", id: +x.dataset.id }).then(() => erender(btn), (er) => alert(er.message));
+        }); });
       const sel = epop.querySelector(".kb-scope"), ci = epop.querySelector(".kb-cidr");
       if (sel) sel.onchange = () => { ci.style.display = sel.value === "custom" ? "" : "none"; if (sel.value === "custom") ci.focus(); };
       epop.querySelector(".kb-save").onclick = () => {
@@ -478,10 +583,6 @@
         if (to === "custom") { const c = ci.value.trim(); if (!/^[\d.]+\/\d{1,2}$/.test(c)) return alert("Enter a CIDR range such as 203.0.113.0/24"); to = "net:" + c; }
         apiPost("/api/kb/host", { action: "add", subject: to, category: "watch", text: t }).then(() => erender(btn), (er) => alert(er.message));
       };
-      epop.querySelectorAll(".kb-del").forEach((x) => x.onclick = () => {
-        if (!confirm("Delete this note?")) return;
-        apiPost("/api/kb/host", { action: "delete", id: +x.dataset.id }).then(() => erender(btn), (er) => alert(er.message));
-      });
     }).catch((er) => { epop.querySelector(".note-body").innerHTML = `<div class="empty">Notes unavailable: ${esc(er.message)}</div>`; });
   }
   function eopen(btn) {

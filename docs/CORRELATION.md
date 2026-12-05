@@ -50,7 +50,7 @@ inbound connections from two threat-listed IPs.
 
 ### Who is on this system? (standard look-ups, LLM-13)
 
-For every review of an event that involves an internal system, Syn also runs four fixed searches (they do not use up the planner's own search budget; each shows its plain-English reason on the event): (1) admin connections - ssh, telnet, rdp, vnc, winrm - going TO the system in the 3 hours around the event and the addresses they came from (Zeek conn); (2) accepted ssh logins in the 12 hours before, with user and source address (auth log); (3) sessions opened / closed per user (auth log: more logons than logoffs = probably still logged in); (4) which people's accounts ran programs on the system around the event, with the parent program (endpoint process logs, system accounts excluded). The system's host.name comes from the event text or from the auth log's host.ip. Events with no internal system get none.
+For every review of an event that involves an internal system, Syn also runs up to four fixed searches (they do not use up the planner's own search budget; each shows its plain-English reason on the event): (1) admin connections - ssh, telnet, rdp, vnc, winrm - going TO the system in the 3 hours around the event and the addresses they came from (Zeek conn); (2) accepted ssh logins in the 12 hours before, with user and source address (auth log); (3) sessions opened / closed per user (auth log: more logons than logoffs = probably still logged in); (4) which people's accounts ran programs on the system around the event, with the parent program (endpoint process logs, system accounts excluded). The system's host.name comes from the event text or from the auth log's host.ip and Searches (2)-(4) run only when that name matches a Fleet agent's host name (short name, case-insensitive; from the latest snapshot's agent list): systems without a Fleet endpoint, or whose name is unknown, have no auth / endpoint logs to answer them and get only search (1). Events with no internal system get none.
 
 ## 1. Admin access (lateral movement)
 
@@ -174,7 +174,13 @@ stages; with it off, the older event reviewer-only flow is used (described at th
    and none of its links is undecided (late Elasticsearch arrivals are covered by the pull gate below, not a fixed
    slack); the worker loop then makes **one** event reviewer call for the whole group — the most severe, best-connected member is the anchor,
    the other members are its candidates — and stores the label and reason on **every member** (each weighed against
-   its own person's verdict). Until then the group's events show **⏳ Pending review · settles at HH:MM** on every
+   its own person's verdict). **Members the group review never looked at (LLM-14):** the look-ups-first step is shown
+   the group's other kinds of events (a finding's rule, else the event type) as search options; the planner picks what
+   to search. If the group comes out *suspicious*, a member of another kind than the anchor whose own artifacts (resolver,
+   domain, process, peer - not its own device's address) appear nowhere in the searches run or the reason does **not**
+   inherit *suspicious*: each such kind (up to 4 per group, biggest first) gets its own event reviewer call with its own
+   look-ups, told it was part of that group. Saved look-ups (memo, 6 h) are kept per anchor *and* the group's kinds of
+   events, and are not reused when one of their searches failed. Until then the group's events show **⏳ Pending review · settles at HH:MM** on every
    page that shows a label (table `review_pending`, rewritten each pass). The reviewer works on the newest review run
    plus every kept older run that still holds an open event with no label (a run covers one window, so a group
    usually settles after the next run replaced it; an event whose run was pruned is rebuilt from the event store); an open event with no link at all is a group of its own. An open
@@ -1336,7 +1342,25 @@ closes any event showing all ticked artifacts, whatever the auto-close switches 
 
 Research notes carry over on a looser key (`enrich.skey()`): findings with digits masked, gateway events per
 `gwfam|<type>|<dst>`, watcher alerts per family (first three parts of the alert key). A new event can therefore show
-an earlier note even though it is not closed.
+an earlier note even though it is not closed. That carried-over note is display only: it is not passed to the event
+reviewer as this event's research and auto-close does not count it as this event's researcher verdict.
+
+### Variants get their own verdicts
+
+Variants are the events one Open events row collapses (same group key, different numbers in the text). Each variant
+goes through the AI pipeline itself. No variant borrows an earlier variant's verdict:
+
+- `eventstore.open_events(ids_only=True)` lists every variant of each open row (`variants`). `corr_llm.review_base()`
+  queues each one that has no event reviewer label of its own. Unlabelled groups go first, then the most severe, then
+  the newest, so older variants being back-filled never hold up a fresh event. Set `NETMON_VARIANT_REVIEW_H` (hours,
+  default 0 = all ages) to queue only recent variants.
+- The row's AI label, its advice, and the label auto-close uses all come from the newest variant's own review. Until
+  that review runs, the row shows *Pending review*. Auto-close still holds a row back when **any** variant is
+  suspicious (a safety guard, not a borrowed verdict).
+- In the event window, under *When it fired*, each variant is a collapsed row. Expanding one calls
+  `GET /api/events/variant?e=<eid>`, which shows that variant's own verdict and reason, research note, web look-ups,
+  Elasticsearch queries (anchor or candidate, opens in Kibana), related events, artifacts, and the events passed in
+  to its determination. *Show only its firings* filters the firing list.
 
 ## Event ids (for links and the API)
 

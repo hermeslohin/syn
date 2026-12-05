@@ -11,7 +11,6 @@
     ["gw", "Gateway events", "gateway event", "gateway"],
     ["admin", "Admin sessions", "admin session", "alarm"],
     ["ti", "Threat intel hits", "threat-intel hit", "alarm"],
-    ["alert", "Alerts", "alert", "alarm"],
     ["alarm", "Triage alarms", "alarm", "alarm"],
   ];
   const OE = { f: { type: "", sev: "" } };
@@ -104,7 +103,7 @@
   }
   // related events, artifacts and Elasticsearch queries for a set of event ids (one firing, or every variant for the window header)
   // win = [lo, hi) epoch seconds: only what the reviewer found in that span (one firing); omitted = everything (cumulative)
-  function relBlock(d, eids, openRel, win) {
+  function relBlock(d, eids, openRel, win, noQ) {  // noQ: leave out the queries row (a variant lists its own)
     const U = window.relUi || {}, EV = d.events || {}, BY = d.by_event || {};
     const byId = new Map(), inW = (t) => !win || (t != null && t >= win[0] && t < win[1]);
     for (const e of eids) for (const r0 of BY[e] || []) {
@@ -128,7 +127,7 @@
         ${r.llm_reason ? `<span class="rel-why small">${esc(r.llm_reason)}</span>` : ""}</div>`; }).join("") : `<div class="small muted">${win ? "None linked during this firing." : "None yet - the event reviewer adds them as it links events."}</div>`;
     return `<details class="oe-det oe-sub"${openRel ? " open" : ""}><summary>${rel.length} related event${rel.length === 1 ? "" : "s"}</summary>${rel.length ? `<div class="rel-story">${relHtml}</div>` : relHtml}</details>
       <details class="oe-det oe-sub"><summary>${arts.length} artifact${arts.length === 1 ? "" : "s"}</summary>${arts.length && U.artifactsHtml ? U.artifactsHtml(arts, "Click 📝 on an artifact to add a note") : `<div class="small muted">None yet.</div>`}</details>
-      <details class="oe-det oe-sub"><summary>${qs.length} Elasticsearch ${qs.length === 1 ? "query" : "queries"} used</summary>${qs.length && U.artifactsHtml ? U.artifactsHtml(qs, "Click a query to open it in Kibana") : `<div class="small muted">None yet.</div>`}</details>
+      ${noQ ? "" : `<details class="oe-det oe-sub"><summary>${qs.length} Elasticsearch ${qs.length === 1 ? "query" : "queries"} used</summary>${qs.length && U.artifactsHtml ? U.artifactsHtml(qs, "Click a query to open it in Kibana") : `<div class="small muted">None yet.</div>`}</details>`}
       ${webs.length && U.artifactsHtml ? `<details class="oe-det oe-sub"><summary>${webs.length} web ${webs.length === 1 ? "source" : "sources"} used</summary>${U.artifactsHtml(webs, "Pages the event reviewer relied on")}</details>` : ""}`;
   }
   // the events passed in to the AI determinations (event reviewer label; older decision-model labels) made during win (one firing), or the
@@ -158,9 +157,9 @@
       for (const L of Object.values(by)) { L.sort((a, b) => Date.parse(a.seen) - Date.parse(b.seen));
         L.forEach((f, i) => win.set(f, [i ? Date.parse(f.seen) / 1000 : -Infinity, i < L.length - 1 ? Date.parse(L[i + 1].seen) / 1000 : Infinity])); } }
     const body = (f) => relBlock(d, [f.eid], false, win.get(f)) + inputsBlock(d, [f.eid], win.get(f));
-    const vHtml = nv > 1 ? `<div class="oe-variants small"><div class="muted">${nv} variants - same condition, different numbers in the text. Click one to show only its firings (click again for all):</div>${vids.map((e) => {
+    const vHtml = nv > 1 ? `<div class="oe-variants small"><div class="muted">${nv} variants - same condition, different numbers in the text. Each one goes through the AI pipeline on its own; expand one for its own verdict, web research, Elasticsearch queries and artifacts (Show only its firings filters the list below):</div>${vids.map((e) => {
       const o = (d.occurrences || []).find((q) => q.eid === e) || {}, cnt = F.filter((f) => f.eid === e).length;
-      return `<button type="button" class="oe-vchip" data-v="${esc(e)}"><span class="oe-var">variant ${vi(e)}/${nv}</span> ${esc(o.label || e)} <span class="muted">· ${cnt} firing${cnt === 1 ? "" : "s"}, last ${o.et1 ? occSpan(o.et1) : when(o.last_seen) + " (seen)"}</span></button>`; }).join("")}</div>` : "";
+      return `<details class="oe-vdet" data-v="${esc(e)}"><summary class="oe-vchip"><span class="oe-var">variant ${vi(e)}/${nv}</span> ${esc(o.label || e)} <span class="muted">· ${cnt} firing${cnt === 1 ? "" : "s"}, last ${o.et1 ? occSpan(o.et1) : when(o.last_seen) + " (seen)"}</span> <span class="oe-vlab" data-vl="${esc(e)}"></span></summary><div class="oe-vbody small muted">Loading…</div></details>`; }).join("")}</div>` : "";
     return vHtml + (F.length ? F.map((f, i) => `<div class="oe-fire" data-v="${esc(f.eid)}"><div class="oe-fire-h"><b title="When it happened (Elasticsearch record times in this firing's window)">${f.et0 ? occSpan(f.et0, f.et1) : `<span class="muted" title="No Elasticsearch record found for this firing (or not looked up yet): when Syn saw it">${when(f.seen)} (seen)</span>`}</b>${nv > 1 ? ` <span class="oe-var" title="Variant ${vi(f.eid)} of ${nv}: same condition, different numbers in the text">variant ${vi(f.eid)}/${nv}</span>` : ""}
         ${f.et0 ? `<span class="small muted">Syn saw it ${when(f.seen)}</span>` : ""} ${f.sid ? `<span class="small muted">report ${esc(f.sid)}</span>` : ""} ${window.pivotBtn ? pivBtn("fire", { label: f.label, ts: f.t1 ? f.t1 * 1000 : Date.parse(f.seen), ...fireArts(d, f, win.get(f)) }) : ""}</div>
         <div class="oe-fire-w">${linkifyIps(f.label)}</div>${body(f)}</div>`).join("") : `<div class="empty">No firings: nothing for this event has been seen in Elasticsearch (inventory, vulnerability, gateway and code-scan events are not counted).</div>`)
@@ -179,7 +178,7 @@
     root.querySelectorAll("details.oe-kid").forEach((el) => el.addEventListener("toggle", async () => {
       if (!el.open || el.dataset.done) return; el.dataset.done = "1";
       const k = x.children[+el.dataset.i], b = el.querySelector(".oe-kid-b");
-      try { const d = await api("/api/events/detail?e=" + encodeURIComponent(k.eid)); b.className = "oe-kid-b"; b.innerHTML = `<h4>When it fired (${(d.fires || []).length || (d.occurrences || []).length})</h4>${firesHtml(d, k)}`; }
+      try { const d = await api("/api/events/detail?e=" + encodeURIComponent(k.eid)); b.className = "oe-kid-b"; b.innerHTML = `<h4>When it fired (${(d.fires || []).length || (d.occurrences || []).length})</h4>${firesHtml(d, k)}`; wireVariants(b); }
       catch (e) { b.textContent = e.message || e; }
     }));
   }
@@ -226,6 +225,38 @@
     return h ? `<div class="oe-extra">${h}</div>` : "";
   }
 
+  // one variant expanded: its own AI pipeline run (label, research note, web look-ups, Elasticsearch queries, related events,
+  // artifacts, events passed in) from /api/events/variant - never a sibling variant's verdict
+  function variantBody(v) {
+    const U = window.relUi || {}, c = v.class, e = v.eid;
+    const lab = !c ? `<span class="badge">not reviewed yet</span>` : c.label === "pending" ? pendBadge(c) : c.label === "unreviewed" ? unrevBadge(c)
+      : `<span class="note-v v-${vcls(c.label)}">${esc(c.label)}</span> <span class="small muted">confidence ${Math.round((c.confidence || 0) * 100)}%</span>`;
+    let h = `<div class="oe-verdict"><div><b>This variant's verdict:</b> ${lab}</div>
+      ${c && c.reason ? `<div class="small">${c.model ? aiFlare({ model: String(c.model).split(" + ").pop(), via: "event reviewer", at: c.at ? new Date(c.at * 1000).toISOString() : "" }) + " " : ""}${U.reasonHtml ? U.reasonHtml(c.reason, c.sources) : esc(c.reason)}</div>` : ""}
+      ${c && U.sourcesHtml ? U.sourcesHtml(c.sources) : ""}${c && U.iocsHtml ? U.iocsHtml(c.iocs, c.sources) : ""}
+      ${v.note && v.note.same_event ? `<div style="margin-top:6px"><span class="note-v v-${vcls(v.note.verdict)}">📝 ${esc(v.note.verdict || "note")}</span> <span class="small muted">research note</span>${v.note.summary ? `<div class="small"><b>${esc(v.note.summary)}</b></div>` : ""}</div>` : ""}</div>`;
+    h += researchHtml(e, { web: { [e]: v.web || [] }, notes: v.note && v.note.same_event ? { [e]: v.note } : {} });
+    if (!(v.web || []).length) h += `<div class="small muted" style="margin:4px 0">🔎 No web look-ups for this variant.</div>`;
+    const es = v.es || [], arts = es.filter((q) => q.art).map((q) => q.art);
+    h += `<details class="oe-det oe-sub"><summary>${es.length} Elasticsearch ${es.length === 1 ? "query" : "queries"} run for this variant</summary>
+      ${es.length ? `<div class="small muted">Searches the event reviewer ran while reviewing this variant${es.some((q) => !q.own) ? " (and while reviewing a related event that had it as a candidate)" : ""}, newest first.</div>
+        ${arts.length && U.artifactsHtml ? U.artifactsHtml(arts, "Click a query to open it in Kibana") : ""}
+        <ul class="small" style="margin:2px 0 0 1.2em;padding:0">${es.map((q) => `<li>${esc(when(q.ts * 1000))} · ${q.total != null ? fn(q.total) + " hits" : "?"}${q.seconds != null ? ` · ${(+q.seconds).toFixed(1)}s` : ""} · ${esc(q.source || "")} ${q.own ? "" : `<span class="muted">· while reviewing ${esc(String(q.anchor).slice(0, 80))}</span>`}${q.error ? ` <span style="color:var(--bad)">failed: ${esc(q.error)}</span>` : ""}${q.why ? `<div>${q.writer === "syn" ? `<span class="q-by q-std" title="Standard look-up: search and Why written by Syn's code, not a model">🔧 Syn standard look-up</span> ` : q.writer ? `<span class="q-by" title="Model that chose this search and wrote its Why">✍️ planned by ${esc(q.writer)}</span> ` : ""}<i>Why:</i> ${esc(q.why)}</div>` : ""}${!q.art && q.text ? `<code>${esc(q.text)}</code>` : ""}</li>`).join("")}</ul>`
+        : `<div class="small muted">None.</div>`}</details>`;
+    h += relBlock(v, [e], false, null, true) + inputsBlock(v, [e]);
+    h += `<div style="margin-top:6px"><button type="button" class="btn small oe-vonly" data-v="${esc(e)}">Show only its firings</button></div>`;
+    return h;
+  }
+  function wireVariants(root) {
+    root.querySelectorAll("details.oe-vdet").forEach((el) => el.addEventListener("toggle", async () => {
+      if (!el.open || el.dataset.done) return; el.dataset.done = "1";
+      const b = el.querySelector(".oe-vbody");
+      try { const v = await api("/api/events/variant?e=" + encodeURIComponent(el.dataset.v)); b.className = "oe-vbody"; b.innerHTML = variantBody(v);
+        const c = v.class, s = el.querySelector(".oe-vlab"); if (s && c) s.innerHTML = c.label === "pending" ? pendBadge(c) : c.label === "unreviewed" ? unrevBadge(c) : `<span class="note-v v-${vcls(c.label)}">${esc(c.label)}</span>`; }
+      catch (e) { b.textContent = e.message || e; delete el.dataset.done; }
+    }));
+  }
+
   async function openDetail(x) {
     document.querySelector(".oe-back")?.remove();
     const X = window.__oeExtra || {}, c = X.classes?.[x.eid], n = X.notes?.[x.eid];
@@ -266,10 +297,11 @@
     { const all = [...new Set([x.eid, ...Object.keys(d.by_event || {}), ...(d.fires || []).map((f) => f.eid)])];
       back.querySelector(".oe-sum").innerHTML = `<div class="oe-sumh small muted">All firings${all.length > 1 ? ` and variants (${all.length})` : ""} together</div>${relBlock(d, all, false)}${inputsBlock(d, all)}`; }
     back.querySelector(".oe-body").innerHTML = `${kidsHtml(x)}<h4>When it fired (${(d.fires || []).length || (d.occurrences || []).length}${(d.fires || []).length >= 1000 ? "+" : ""})</h4>${firesHtml(d, x)}`;
-    wireKids(back, x);
-    back.addEventListener("click", (e) => { const b = e.target.closest(".oe-vchip"); if (!b) return;
+    wireKids(back, x); wireVariants(back);
+    back.addEventListener("click", (e) => { const b = e.target.closest(".oe-vonly"); if (!b) return;
       const on = !b.classList.contains("on"), box = b.closest(".oe-body, .oe-kid-b") || back;
-      box.querySelectorAll(".oe-vchip").forEach((c) => c.classList.toggle("on", on && c === b));
+      box.querySelectorAll(".oe-vonly").forEach((c) => { const me = c === b && on; c.classList.toggle("on", me); c.textContent = me ? "Show all firings" : "Show only its firings"; });
+      box.querySelectorAll(".oe-vdet").forEach((c) => c.classList.toggle("on", on && c.dataset.v === b.dataset.v));
       box.querySelectorAll(".oe-fire[data-v]").forEach((f) => { f.style.display = on && f.dataset.v !== b.dataset.v ? "none" : ""; }); });
   }
 
@@ -309,7 +341,7 @@
     const vOf = (x) => { const cl = window.__oeExtra?.classes?.[x.eid]; return cl?.label === "pending" ? "pending" : cl?.label || "unreviewed"; };
     const vc = {}; for (const x of r.events) vc[vOf(x)] = (vc[vOf(x)] || 0) + 1;
     const rows = r.events.filter((x) => (!f.type || x.type === f.type) && (!f.sev || (x.sev || "").toLowerCase() === f.sev) && (!f.v || vOf(x) === f.v));
-    el.insertAdjacentHTML("beforeend", `<div class="muted small">Your backlog: every event stays here until someone accepts it (checks it off), however old — the time range does not apply and nothing expires. Fix-list items (vulnerabilities / misconfigurations) are not listed here: they are on the <a href="#/issues">Fix list</a>. Repeats of one condition are collapsed into one row (unlike <a href="#/posture">Posture</a>, which lists what happened in the selected time range, row by row). Click a row for every occurrence and its related events.</div>`);
+    el.insertAdjacentHTML("beforeend", `<div class="muted small">Your backlog: every event stays here until someone accepts it (checks it off), however old — the time range does not apply and nothing expires. Fix-list items (vulnerabilities / misconfigurations) are not listed here: they are on the <a href="#/issues">Fix list</a>. Watcher alerts are not listed or counted here either: they are on <a href="#/alerts">Alerts</a>, and most of them also show up here as their own event (endpoint finding, IDS event, threat-intel hit, admin session). Repeats of one condition are collapsed into one row (unlike <a href="#/posture">Posture</a>, which lists what happened in the selected time range, row by row). Click a row for every occurrence and its related events.</div>`);
     el.insertAdjacentHTML("beforeend", kpis([["Open events", fn(+r.total || 0)], ...TYPES.map(([t, name]) => [esc(name.replace(/ \(.*/, "")), fn(+c[t] || 0)]),
       ["Pending review", `<a href="javascript:void 0" class="oe-pend-kpi" title="Events whose correlated group has not settled yet: the event reviewer labels the group once it has">${fn(vc.pending || 0)}</a>`]]));
     const bar = document.createElement("div"); bar.className = "fchips";
@@ -327,8 +359,10 @@
       if (f.type && f.type !== t) continue;
       const list = rows.filter((x) => x.type === t);
       const empty = c[t] ? "Nothing open of this type matches the severity / AI label filter." : "Nothing open — everything is checked off.";
-      el.appendChild(card(`${esc(name)} (${list.length} open)`, list.length ? table(null, colsFor(t, askKind, pivKind), list,
-        { filter: true, sort: "sev", dir: 1, onclick: openDetail }) : `<div class="empty">${empty}</div>`));
+      const cd = card(`${esc(name)} (${list.length} open)`, list.length ? table(null, colsFor(t, askKind, pivKind), list,
+        { filter: true, sort: "sev", dir: 1, onclick: openDetail }) : `<div class="empty">${empty}</div>`);
+      if (cd.dataset) cd.dataset.auto = list.length ? "open" : "closed";  // cards.js: boxes with open events start expanded, empty ones collapsed
+      el.appendChild(cd);
     }
   };
 })();

@@ -494,7 +494,8 @@ class ExtrasTest(_Fresh):
         enrich.load, corr_llm.classes, kb.event_notes = self._saved
 
     def test_newest_member_with_data_wins_and_seen_is_set(self):
-        """A collapsed row takes the newest variant that has a note / class / person note; 'seen' carries n and times.
+        """A collapsed row takes the newest variant that has a note / person note, but the event reviewer label only from
+        the newest variant itself (no variant borrows an earlier variant's verdict); 'seen' carries n and times.
         REQ: OE-10
         """
         enrich, kb = self.mods
@@ -504,7 +505,9 @@ class ExtrasTest(_Fresh):
         rows = [{"eid": BEACON_2, "members": [BEACON_1, BEACON_2], "n": 3, "first_seen": "a", "last_seen": "b"}]
         X = eventstore.extras(rows)
         self.assertEqual(X["notes"][BEACON_2], {"verdict": "new"})
-        self.assertEqual(X["classes"][BEACON_2], {"label": "benign"})
+        self.assertNotIn(BEACON_2, X["classes"])  # BEACON_1's label is not reused for BEACON_2
+        corr_llm.classes = lambda ids, pending=False: {BEACON_1: {"label": "benign"}, BEACON_2: {"label": "suspicious"}}
+        self.assertEqual(eventstore.extras(rows)["classes"][BEACON_2], {"label": "suspicious"})
         self.assertEqual(X["unotes"], {})
         self.assertEqual(X["seen"][BEACON_2], {"n": 3, "first": "a", "last": "b"})
 
@@ -709,7 +712,7 @@ class OpenEventsPageJsTest(unittest.TestCase):
         self.assertEqual([c["title"] for c in out["cards"]], ["Baseline findings (1 open)", "Endpoint (host) findings (0 open)",
                                                                "IDS events (2 open)", "Gateway events (1 open)",
                                                                "Admin sessions (0 open)", "Threat intel hits (0 open)",
-                                                               "Alerts (0 open)", "Triage alarms (1 open)"])
+                                                               "Triage alarms (1 open)"])
         self.assertEqual(out["cards"][2]["body"]["rows"], [IDS, "ids|two"])
         self.assertIn("Nothing open", out["cards"][1]["body"])
         self.assertTrue(all(c["body"]["sort"] == "sev" for c in out["cards"] if isinstance(c["body"], dict)))
@@ -734,13 +737,13 @@ class OpenEventsPageJsTest(unittest.TestCase):
         REQ: OE-16
         """
         out = self.render([])
-        self.assertEqual(len(out["cards"]), 8)
+        self.assertEqual(len(out["cards"]), 7)
         self.assertTrue(all("Nothing open" in c["body"] for c in out["cards"]))
         self.assertTrue(any(h.startswith("KPIS:") and re.search(r'\["Open events","?0"?\]', h) for h in out["html"]))
 
     def test_every_correlation_type_has_a_card(self):
         """Every event type correlate.py emits has a card in openevents.js TYPES (no open event is invisible), except
-        Fix-list items (vuln), which are on the Fix list page and never in Open events.
+        Fix-list items (vuln) and watcher alerts (alert), which are on the Fix list / Alerts pages and never in Open events.
         REQ: OE-15, OE-19
         """
         import re
@@ -749,9 +752,33 @@ class OpenEventsPageJsTest(unittest.TestCase):
         with open(OE_JS) as f:
             listed = set(re.findall(r'^\s*\["([a-z]+)", "', f.read(), re.M))
         self.assertTrue({"finding", "host", "ids", "gw", "vuln"} <= emitted, emitted)
-        self.assertEqual(emitted - listed, {"vuln"})
+        self.assertEqual(emitted - listed, {"vuln", "alert"})
         self.assertNotIn("vuln", listed)
+        self.assertNotIn("alert", listed)
 
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class VariantReviewTest(_Fresh):
+    """Every variant of an open row goes to the event reviewer on its own: none borrows an earlier variant's label."""
+
+    def setUp(self):
+        super().setUp()
+        eventstore.upsert({BEACON_1: ev("anomaly", "beacon 60s", "medium", t1=100)}, "s1")
+        eventstore.upsert({BEACON_2: ev("anomaly", "beacon 62s", "medium", t1=200)}, "s2")
+        with corr_llm._db() as c:
+            c.execute("INSERT OR REPLACE INTO event_class (eid, label, confidence, reason, model, sig, ts) VALUES (?,?,?,?,?,?,?)",
+                      (BEACON_1, "benign", 0.9, "r", "m", "sig", 1.0))
+
+    def test_work_list_lists_every_variant_and_queues_the_unlabelled_one(self):
+        """open_events(ids_only) lists each variant with its run; review_base queues the newest variant although an
+        earlier variant of the same condition already has a label.
+        REQ: OE-10
+        """
+        rows = eventstore.open_events(ids_only=True)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["variants"], {BEACON_1: "s1", BEACON_2: "s2"})
+        _base, _focus, todo, _sids = corr_llm.review_base(lambda sid: None, None, rows=rows)
+        self.assertEqual(todo, {BEACON_2})

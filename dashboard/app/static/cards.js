@@ -20,7 +20,7 @@
   const set = (c, collapsed, remember) => {
     c.classList.toggle("collapsed", collapsed); const h = c.querySelector(":scope > h2"); if (h) h.setAttribute("aria-expanded", String(!collapsed));
     if (c.dataset.cc) setTimeout(() => cue(c), 0);
-    if (!collapsed) setTimeout(() => window.dispatchEvent(new Event("resize")), 0);  // charts/graphs sized while hidden
+    if (!collapsed) setTimeout(() => { window.dispatchEvent(new Event("resize")); if (c.classList.contains("cc-sized")) applySizes(); }, 0);  // charts sized while hidden; a sized box re-checks its rows
     if (remember) { saved[id(c)] = collapsed ? 1 : 0; try { localStorage.setItem(KEY, JSON.stringify(saved)); } catch (_) {} }
   };
   const at = () => new URLSearchParams(location.hash.split("?")[1] || "").get("at");
@@ -32,7 +32,9 @@
       for (const x of all) { if (x.classList.contains("sec-head")) on = x === tEl; else if (on) inSec.add(x); } }
     let fresh = 0;
     list.forEach((c, i) => {
-      if (c.dataset.cc) { wrapBody(c); return; }  // content added after enhancing goes into the scroll body too
+      if (c.dataset.cc) { wrapBody(c);  // content added after enhancing goes into the scroll body too
+        if (c.dataset.auto && c.dataset.auto !== c._auto) { c._auto = c.dataset.auto; set(c, c._auto === "closed", false); }  // re-rendered in place
+        return; }
       c.dataset.cc = "1"; fresh++;
       const h = c.querySelector(":scope > h2"); h.classList.add("cc-h"); h.setAttribute("role", "button"); h.tabIndex = 0;
       wrapBody(c);
@@ -46,7 +48,10 @@
       // a drill-down filter or ?at= target must be visible
       const must = c.querySelector(".fchips") || inSec.has(c) || (target && (c.id === target || c.querySelector("#" + CSS.escape(target))));
       // data-open="1": a page's key box starts open even past the first 3 (the user's own toggle still wins)
-      set(c, must ? false : pref != null ? !!pref : c.dataset.open === "1" ? false : i >= OPEN_N, false);
+      // data-auto="open"/"closed": the page decides from its content (Open events: boxes with rows open, empty ones closed),
+      // ahead of the remembered toggle, so a box that gains rows is never left collapsed
+      const auto = c.dataset.auto; c._auto = auto;
+      set(c, must ? false : auto ? auto === "closed" : pref != null ? !!pref : c.dataset.open === "1" ? false : i >= OPEN_N, false);
     });
     bar(list);
     snapshotKeys();  // key every container by its ORIGINAL first box now, before anything is moved
@@ -122,8 +127,16 @@
     const k = Object.keys(MIN_BASIS).find((c) => grid.classList.contains(c));
     grid.style.setProperty("--cc-min", (MIN_BASIS[k] || 320) + "px"); grid.classList.add("cc-flex");
   }
-  function applyOne(c, z) {
-    c.style.height = z && z.h ? z.h + "px" : ""; c.classList.toggle("cc-sized", !!(z && z.h));
+  // A saved height never hides a box's rows: it is applied as at least min(content, KEEP_H) px, so a box shrunk while it
+  // was empty (on a phone a scroll that starts on the bottom grip resizes it) still shows its rows once it has some.
+  const KEEP_H = 320;
+  function applyOne(c, z, live) {  // live: being resized right now (the person may shrink it as far as they like)
+    let h = z && z.h ? z.h : 0;
+    if (h && !live && h < KEEP_H && !c.classList.contains("collapsed")) {
+      c.style.height = ""; const nat = c.scrollHeight;
+      h = Math.max(h, Math.min(nat, KEEP_H));
+    }
+    c.style.height = h ? h + "px" : ""; c.classList.toggle("cc-sized", !!h);
     const p = c.parentElement, inGrid = p.classList.contains("grid");
     if (z && z.w && !mobile.matches) {
       if (inGrid) { flexify(p); c.style.flex = `0 1 calc(${z.w}% - 14px)`; c.style.width = ""; }
@@ -182,7 +195,7 @@
       const px = rsz.inGrid ? W + GAP : W;
       z.w = Math.min(100, Math.max(20, Math.round((px / rsz.rowW) * 100000) / 1000));
     } else z.w = (sizes[view()] || {})[uid().get(rsz.c)]?.w;  // phones keep the desktop width setting untouched
-    rsz.z = z; applyOne(rsz.c, z);
+    rsz.z = z; applyOne(rsz.c, z, true);
     const gx = guide("x"), gy = guide("y");
     gx.style.cssText = sx === null ? "display:none" : `left:${sx}px`;
     gy.style.cssText = sy === null ? "display:none" : `top:${sy}px`;

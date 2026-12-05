@@ -173,6 +173,9 @@ def clean(d):
     out: dict = {k: d.get(k) for k in ("kql", "from", "to", "index", "total", "why", "group_by", "approx", "by", "found")}
     out["kql"] = str(out["kql"])[:1000]
     out["found"] = str(out.get("found") or "")[:600]
+    for k in ("writer", "found_by"):  # who wrote the search ("syn" = standard look-up) / which model summarized its results
+        if d.get(k):
+            out[k] = str(d[k])[:80]
     return out
 
 

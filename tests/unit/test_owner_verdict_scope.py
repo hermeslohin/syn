@@ -23,19 +23,19 @@ class ScopeStore(unittest.TestCase):
         REQ: STO-14
         """
         got = kb.clean_scope(["proc:/usr/bin/Restic", "dns:Backup.Example.COM.", "user:Bob", "port:443", "port:99999",
-                              "ip:10.0.0.5", "ip:nope", "foo:bar", "ip:10.0.0.5"])
-        self.assertEqual(got, ["proc:restic", "dns:backup.example.com", "user:bob", "port:443", "ip:10.0.0.5"])
+                              "ip:93.184.216.34", "ip:nope", "foo:bar", "ip:93.184.216.34"])
+        self.assertEqual(got, ["proc:restic", "dns:backup.example.com", "user:bob", "port:443", "ip:93.184.216.34"])
 
     def test_scope_saved_only_for_expected_benign(self):
         """The chosen artifacts are stored with an expected / benign verdict, named in the note text, and never kept for suspicious.
         REQ: STO-14
         """
-        kb.add_event_note("e1", "nightly backup", "user:dan", verdict="expected", scope=["ip:10.0.0.5", "proc:restic"])
-        kb.add_event_note("e2", "", "user:dan", verdict="suspicious", scope=["ip:10.0.0.5"])
+        kb.add_event_note("e1", "nightly backup", "user:dan", verdict="expected", scope=["ip:93.184.216.34", "proc:restic"])
+        kb.add_event_note("e2", "", "user:dan", verdict="suspicious", scope=["ip:93.184.216.34"])
         n1, n2 = kb.event_notes(["e1"])["e1"][0], kb.event_notes(["e2"])["e2"][0]
-        self.assertEqual(n1["scope"], ["ip:10.0.0.5", "proc:restic"])
+        self.assertEqual(n1["scope"], ["ip:93.184.216.34", "proc:restic"])
         self.assertEqual(n1["artifacts"], n1["scope"])
-        self.assertIn("applies to any event with ip:10.0.0.5, proc:restic", n1["text"])
+        self.assertIn("applies to any event with ip:93.184.216.34, proc:restic", n1["text"])
         self.assertTrue(n1["text"].endswith("nightly backup"))
         self.assertEqual(n2["scope"], [])
         self.assertEqual([n["id"] for n in kb.scoped_verdicts()], [n1["id"]])
@@ -70,16 +70,16 @@ class ScopeStore(unittest.TestCase):
         """A scoped verdict applies only to events showing all of its artifacts.
         REQ: STO-14
         """
-        kb.add_event_note("e1", "", "user:dan", verdict="benign", scope=["ip:10.0.0.5", "port:22"])
+        kb.add_event_note("e1", "", "user:dan", verdict="benign", scope=["ip:93.184.216.34", "port:22"])
         sv = kb.scoped_verdicts()
-        self.assertEqual(len(kb.scope_matches({"ip:10.0.0.5", "port:22", "dns:x.com"}, sv)), 1)
-        self.assertEqual(kb.scope_matches({"ip:10.0.0.5"}, sv), [])
+        self.assertEqual(len(kb.scope_matches({"ip:93.184.216.34", "port:22", "dns:x.com"}, sv)), 1)
+        self.assertEqual(kb.scope_matches({"ip:93.184.216.34"}, sv), [])
 
     def test_user_note_needs_approval(self):
         """A User account's scoped verdict is not applied until approved.
         REQ: STO-14
         """
-        kb.add_event_note("e1", "", "user:kid", role="user", verdict="expected", scope=["ip:10.0.0.5"])
+        kb.add_event_note("e1", "", "user:kid", role="user", verdict="expected", scope=["ip:93.184.216.34"])
         self.assertEqual(kb.scoped_verdicts(), [])
 
 
@@ -90,7 +90,7 @@ class OwnerWeight(unittest.TestCase):
         REQ: STO-14
         """
         W = corr_llm.OWNER_WEIGHT
-        ov = {"verdict": "expected", "kind": "artifacts", "weight": W["artifacts"], "note": 1, "match": ["ip:10.0.0.5"]}
+        ov = {"verdict": "expected", "kind": "artifacts", "weight": W["artifacts"], "note": 1, "match": ["ip:93.184.216.34"]}
         lab, conf, rec = corr_llm.apply_owner("suspicious", 0.8, ov)
         self.assertEqual((lab, conf, rec["applied"], rec["model_label"]), ("expected", W["artifacts"], True, "suspicious"))
         lab, _c, rec = corr_llm.apply_owner("suspicious", 0.97, ov)
@@ -111,6 +111,8 @@ class ScopedVerdictOnOtherEvent(unittest.TestCase):
         with kb._db() as c:
             c.execute("DELETE FROM event_notes")
         self.sys = []
+        self.ips = T.BASE["events"]["a"]["ips"]
+        T.BASE["events"]["a"]["ips"] = [*self.ips, "93.184.216.34"]  # an external peer to scope to (a host-only scope is refused, STO-20)
 
         def fake(target, anchor, cands, notes, *a, **kw):
             self.sys.append((kw.get("system") or "", notes))
@@ -120,6 +122,7 @@ class ScopedVerdictOnOtherEvent(unittest.TestCase):
         corr_llm.clef_pass(T.BASE, [("a", r) for r in T.BASE["related"]["a"]])
 
     def tearDown(self):
+        T.BASE["events"]["a"]["ips"] = self.ips
         corr_llm._ask_full, corr_llm._target, corr_llm.reopen_checked = self.old
         with kb._db() as c:
             c.execute("DELETE FROM event_notes")
@@ -129,12 +132,12 @@ class ScopedVerdictOnOtherEvent(unittest.TestCase):
         (PERSON'S VERDICT line + owner note) and outweighs its 'suspicious' (0.7); the reviewer's own call is kept.
         REQ: STO-14
         """
-        kb.add_event_note("other-event", "my backup box", "user:dan", verdict="expected", scope=["ip:10.0.0.5"])
+        kb.add_event_note("other-event", "my backup box", "user:dan", verdict="expected", scope=["ip:93.184.216.34"])
         self.assertEqual(corr_llm.event_pass(T.BASE), 1)
         c = corr_llm.classes(["a"])["a"]
         self.assertEqual(c["label"], "expected")
         self.assertEqual((c["owner"]["kind"], c["owner"]["match"], c["owner"]["model_label"], c["owner"]["applied"]),
-                         ("artifacts", ["ip:10.0.0.5"], "suspicious", True))
+                         ("artifacts", ["ip:93.184.216.34"], "suspicious", True))
         self.assertTrue(c["reason"].startswith("Person's verdict applied"))
         system, notes = self.sys[0]
         self.assertIn("PERSON'S VERDICT: expected", system)
@@ -144,7 +147,7 @@ class ScopedVerdictOnOtherEvent(unittest.TestCase):
         """A scoped verdict on an artifact the event does not show changes nothing.
         REQ: STO-14
         """
-        kb.add_event_note("other-event", "", "user:dan", verdict="expected", scope=["ip:10.9.9.9"])
+        kb.add_event_note("other-event", "", "user:dan", verdict="expected", scope=["ip:93.184.216.99"])
         corr_llm.event_pass(T.BASE)
         c = corr_llm.classes(["a"])["a"]
         self.assertEqual(c["label"], "suspicious")
@@ -161,7 +164,7 @@ class ScopedVerdictOnOtherEvent(unittest.TestCase):
         self.assertNotEqual(a, corr_llm._with_owner("abc", {"kind": "artifacts", "note": 2, "verdict": "expected"}))
         corr_llm.event_pass(T.BASE)
         self.assertEqual(corr_llm.event_pass(T.BASE), 0)
-        kb.add_event_note("other-event", "", "user:dan", verdict="benign", scope=["ip:10.0.0.5"])
+        kb.add_event_note("other-event", "", "user:dan", verdict="benign", scope=["ip:93.184.216.34"])
         self.assertEqual(corr_llm.event_pass(T.BASE), 1)
         self.assertEqual(corr_llm.classes(["a"])["a"]["label"], "benign")
 

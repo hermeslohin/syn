@@ -377,13 +377,26 @@
       (the event and its related events). Lower = faster and fewer tokens; higher = more context. Saved settings apply from the next review.</div>
       ${kpis([["Elasticsearch / event", es.enabled ? fn(es.max) : "off"], ["Web / event", web.enabled ? fn(web.max) : "off"],
               ["Elasticsearch used", used(E.last_day, E.reviews_day, E.pct_reviews_es_day)], ["Web used", used(W.last_day, W.reviews_day, W.pct_reviews_web_day)],
-              ["Reviews citing a page (24 h)", fn(W.reviews_cited_day || 0)]])}`);
+              ["Reviews citing a page (24 h)", fn(W.reviews_cited_day || 0)], ...esWriterKpis(E, D)])}
+      ${esWriterNote(E)}`);
     c.id = "ai-lookups";
     const body = document.createElement("div"); body.style.cssText = "display:flex;flex-direction:column;gap:8px;margin-top:8px";
     body.append(esQueriesRow(D), webSearchRow(D), lookupPlanRow(D), webCacheRow(D));
     c.appendChild(body);
     if (!D.admin) c.appendChild(Object.assign(document.createElement("div"), { className: "small muted", textContent: "Only an admin can change these." }));
     return c;
+  }
+  // who wrote the event reviewer's searches (since this was recorded): Syn's standard look-ups, the Elasticsearch planner, the reviewer
+  function esWriterKpis(E, D) {
+    const B = E.by_writer || {}, pm = D.config?.es_planner?.model || "", std = B.syn || {};
+    const pl = pm ? B[pm] || {} : {}, other = Object.entries(B).filter(([k]) => k !== "syn" && k !== pm && k !== "unknown");
+    const rv = other.reduce((a, [, v]) => ({ total: a.total + (v.total || 0), last_day: a.last_day + (v.last_day || 0) }), { total: 0, last_day: 0 });
+    const f = (v) => `${fn(v.last_day || 0)} in 24 h · ${fn(v.total || 0)} total`;
+    return [["Syn standard look-ups", f(std)], ...(pm ? [[`Planned by ${pm}`, f(pl)]] : []), ["Asked by the reviewer", f(rv)]];
+  }
+  function esWriterNote(E) {
+    const u = (E.by_writer || {}).unknown?.total || 0;
+    return `<div class="small muted" style="margin-top:4px">Who wrote each search: Syn's code (standard "who is on this system?" look-ups), the Elasticsearch planner (look-ups first), or the event reviewer (fallback and follow-up searches). The reviewer always writes the Findings.${u ? ` ${fn(u)} older searches were run before the writer was recorded.` : ""}</div>`;
   }
   // Syn web cache: the same web search / page within N days is answered from corr_llm.db instead of Firecrawl (admin)
   function webCacheRow(D) {

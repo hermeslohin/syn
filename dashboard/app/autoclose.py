@@ -250,7 +250,7 @@ def _verdicts(eid, notes, cls, pv=None):
     v = ((pv or {}).get(eid) or {}).get("verdict")
     if v:
         out["person"] = v
-    v = (notes.get(eid) or {}).get("verdict")
+    v = (notes.get(eid) or {}).get("verdict") if (notes.get(eid) or {}).get("same_event", True) else None  # never an earlier variant's research
     if v:
         out["researcher"] = v
     v = (cls.get(eid) or {}).get("label")
@@ -488,14 +488,7 @@ def run(raw, analysis, open_issues, other_eids=(), dry=False, trigger="manual", 
             typ, key = refs[0]
             others = [m for m in members if m != eid]
             mem = [eid, *others]
-            vs = {k: v for k, v in _verdicts(eid, notes, cls).items()}
-            for src, get in (("researcher", lambda m: notes.get(m)), ("reviewer", lambda m: cls.get(m))):
-                if src not in vs:  # grouped event: its newest run is not classified yet - the latest classified repeat decides
-                    best = max((get(m) for m in others if (get(m) or {}).get("verdict" if src == "researcher" else "label")),
-                               key=lambda x: str(x.get("at") or ""), default=None)
-                    if best:
-                        vs[src] = best.get("verdict" if src == "researcher" else "label")
-                        vfrom[(eid, src)] = best
+            vs = {k: v for k, v in _verdicts(eid, notes, cls).items()}  # this variant's own verdicts only (none borrowed from earlier variants)
             bad = any(v in BAD for v in vs.values()) or any(
                 v in BAD for m in others for v in _verdicts(m, notes, cls).values())
             pn = max((pv[m] for m in mem if m in pv), key=lambda n: n["ts"] or 0, default=None)

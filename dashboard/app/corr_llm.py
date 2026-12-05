@@ -692,14 +692,40 @@ def _iso(t):
     return datetime.fromtimestamp(float(t), timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def login_lookups(anchor, resolve=None):
+_FLEET_CACHE = [0.0, None]
+
+
+def fleet_hosts():
+    """Short lower-case names of the systems with an Elastic Agent enrolled in Fleet (latest snapshot's hosts.fleet, Fleet
+    Server itself left out), cached 10 minutes; None when unknown."""
+    if _FLEET_CACHE[1] is not None and time.time() - _FLEET_CACHE[0] < 600:
+        return _FLEET_CACHE[1]
+    try:
+        import server
+        sid = max(x["id"] for x in server.snapshots())
+        fl = (((server._snapshot(sid) or {}).get("raw") or {}).get("hosts") or {}).get("fleet")
+        names = {str(f.get("host") or "").lower().split(".")[0] for f in fl or [] if isinstance(f, dict)} if isinstance(fl, list) else None
+        if names is not None:
+            names = {n for n in names if n and not n.startswith("fleetserver-")}
+    except Exception as e:  # noqa: BLE001 - unknown: no standard look-ups this time
+        print(f"corr_llm: Fleet host list unavailable: {type(e).__name__}: {str(e)[:120]}", file=sys.stderr)
+        names = None
+    if names is not None:
+        _FLEET_CACHE[:] = [time.time(), names]
+    return names
+
+
+def login_lookups(anchor, resolve=None, fleet=None):
     """Standard "who is on this system?" searches for an event that involves an internal system (REQ LLM-13):
     1 admin connections (ssh / telnet / rdp / vnc / winrm) going TO the system and from where, 2 ssh logins the system's auth log
     accepted (user + source address), 3 session opened / closed per user, 4 which users' processes ran on it (endpoint).
-    Returns [] when the event shows no internal system. resolve(ip) -> host.name (default: look it up through the broker)."""
+    1 (Zeek, network side) runs for every internal system; 2-4 only for systems with a Fleet endpoint (Elastic Agent): others
+    have no auth / endpoint logs to answer them. Returns [] when the event shows no internal system. resolve(ip) -> host.name
+    (default: look it up through the broker); fleet: set of short lower-case Fleet host names (default fleet_hosts(); unknown -> none)."""
     t0 = anchor.get("t0")
     if not t0:
         return []
+    fleet = (fleet_hosts() if fleet is None else fleet) or set()
     ips = [str(i) for i in (anchor.get("ips") or []) if _internal(i)][:2]
     label = str(anchor.get("label") or "")
     m = re.match(r"^([A-Za-z0-9][A-Za-z0-9_.-]{1,60}):\s", label)
@@ -711,6 +737,12 @@ def login_lookups(anchor, resolve=None):
         systems.append((ip, nm))
     if lname and not any(nm == lname for _, nm in systems):
         systems.append(("", lname))
+    short, kept = (lambda x: x.lower().split(".")[0]), []
+    for ip, nm in systems:  # each system once (label and auth log may spell its name differently)
+        if nm and any(k[1] and short(k[1]) == short(nm) for k in kept):
+            continue
+        kept.append((ip, nm))
+    systems = kept
     out = []
     back, fwd = _iso(float(t0) - 12 * 3600), _iso(float(t0) + 3600)
     for k, (ip, nm) in enumerate(systems[:2]):
@@ -719,7 +751,7 @@ def login_lookups(anchor, resolve=None):
             out.append({"source": "zeek", "match": {"event.dataset": "zeek.conn", "destination.ip": ip}, "any": {"destination.port": ADMIN_PORTS},
                         "group_by": ["source.ip", "destination.port"], "start": _iso(float(t0) - 3 * 3600), "end": fwd,
                         "why": f"Admin connections (ssh, telnet, rdp, vnc, winrm) going to {who} in the hours around the event, and the addresses they came from: shows who could have been logged in remotely."})
-        if nm:
+        if nm and short(nm) in fleet:  # auth / endpoint logs exist only for Fleet endpoints
             out.append({"source": "auth", "match": {"host.name": nm, "event.action": "ssh_login"}, "group_by": ["user.name", "source.ip"], "start": back, "end": fwd,
                         "why": f"Accepted ssh logins on {nm} in the 12 hours before the event, with the user and the address they logged in from."})
             if k == 0:
@@ -1139,6 +1171,10 @@ def _schema(c):
                  query TEXT, total INTEGER, seconds REAL, error TEXT)""")
     try:  # which AI ran the search: event reviewer (default) or research (written by review.py on the host)
         c.execute("ALTER TABLE es_queries ADD COLUMN source TEXT DEFAULT 'reviewer'")
+    except sqlite3.OperationalError:
+        pass
+    try:  # who wrote the search: "syn" (standard look-up, code) or the model that planned / asked for it; NULL = before this was kept
+        c.execute("ALTER TABLE es_queries ADD COLUMN writer TEXT")
     except sqlite3.OperationalError:
         pass
     # web searches / page reads by the event reviewer (Firecrawl or the backend set under Integrations > Web search)
@@ -1656,8 +1692,9 @@ def _es_brief(res):
         return ""
 
 
-def _ask_full(target, anchor, cands, notes=None, ai_notes=None, note_cap=None, purpose="correlation-review", actor="Syn (event reviewer)", es_max=0, on_query=None, system=None, schemas=None, fmts=None, base_tokens=120, web_max=0, on_web=None, memo_key=None):
-    """memo_key (the anchor's id): an event re-reviewed within MEMO_TTL gets its earlier look-up results again instead of a
+def _ask_full(target, anchor, cands, notes=None, ai_notes=None, note_cap=None, purpose="correlation-review", actor="Syn (event reviewer)", es_max=0, on_query=None, system=None, schemas=None, fmts=None, base_tokens=120, web_max=0, on_web=None, memo_key=None, plan_hint=""):
+    """plan_hint: extra text for the look-ups-first step (a group's other kinds of events to search for).
+    memo_key (the anchor's id): an event re-reviewed within MEMO_TTL gets its earlier look-up results again instead of a
     new planning step and new searches (it may still ask for more). notes: {"anchor" | "c<i>": [owner note text, ...]} from kb.event_notes (optional).
     es_max > 0: the model may first ask for up to es_max Elasticsearch look-ups in total (run through the broker,
     results appended to the prompt as <es_result> data); once they are used up it must decide. on_query(norm, result
@@ -1727,7 +1764,12 @@ checked. Usage and seconds are summed over all rounds."""
             _memo_save(memo_key, results, on_web)
         return {"notes": sent, "es": n, "web": wn, "planned": planned[0] is True, "memo": planned[0] == "memo"}
 
-    def run_es(q):
+    def emit(q, res, err, writer):  # on_query(norm, res, err[, writer=]) - older loggers take no writer
+        if on_query:
+            on_query(q, res, err, writer=writer) if _takes_writer(on_query) else on_query(q, res, err)
+
+    def run_es(q, writer):
+        """writer: who wrote this search - \"syn\" (standard look-up written by code) or the model that planned / asked for it."""
         nonlocal n
         n += 1
         q = _fix_query(q)
@@ -1736,11 +1778,11 @@ checked. Usage and seconds are summed over all rounds."""
             res["_n"], res["_brief"] = n, _es_brief(res)
             body = json.dumps({k: res.get(k) for k in ("total", "stats", "top", "histogram", "docs") if k in res}, default=str)[:4000]
             results.append(f'<es_result n="{n}" query="{json.dumps(res.get("query") or q, default=str)[:600]}">{body}</es_result>')
-            on_query and on_query(res.get("query") or q, res, None)
+            emit(res.get("query") or q, res, None, writer)
         except Exception as e:  # noqa: BLE001 - a bad query is reported back to the model, the review goes on
             err = str(e)[:200]
             results.append(f'<es_result n="{n}" query="{json.dumps(q, default=str)[:600]}" error="{err}"></es_result>')
-            on_query and on_query(q, None, err)
+            emit(q, None, err, writer)
 
     def summarize():
         """Ask the reviewer what each new search found; the text rides on the query descriptors (logq.found) shown in the UI."""
@@ -1756,11 +1798,13 @@ checked. Usage and seconds are summed over all rounds."""
             got = {int(x["n"]): str(x.get("summary") or "").strip() for x in (_json(txt).get("findings") or []) if isinstance(x, dict) and str(x.get("n", "")).isdigit()}
             for d in found:
                 if got.get(d["_n"]):
-                    d["found"] = got[d["_n"]][:600]
+                    d["found"], d["found_by"] = got[d["_n"]][:600], target["model"]
         except Exception as e:  # noqa: BLE001 - the deterministic one-liner stays
             print(f"corr_llm: search findings summary skipped: {type(e).__name__}: {str(e)[:120]}", file=sys.stderr)
 
     memo = _memo_load(memo_key) if (budget or wbudget) and memo_key else None
+    if memo and any(' error="' in str(x) for x in memo["results"] if str(x).startswith("<es_result")):
+        memo = None  # a search failed last time: plan again rather than reuse a half-empty look-up
     if memo:  # searched recently: reuse those results (and their [W] ids, so citations still resolve)
         results[:] = memo["results"]
         if on_web is not None:
@@ -1772,7 +1816,7 @@ checked. Usage and seconds are summed over all rounds."""
         psys = PLAN_HEAD + (ES_SYSTEM.format(left=budget, sources=ES_SOURCES) if budget else "") + (WEB_SYSTEM.format(left=wbudget) if wbudget else "") + PLAN_SYSTEM.format(what=what)
         try:
             pu = prompt + ('\n\nSTEP 1 of 2 - answer ONLY {"queries": [...], "web": [...]} with the look-ups to run first (empty lists if none '
-                           'would change a decision). No decisions, no labels in this step.')
+                           'would change a decision). No decisions, no labels in this step.') + (plan_hint or "")
             pt = es_planner_target() if budget else None
             d = None
             if pt:  # a dedicated Elasticsearch planner (e.g. syn-esquery-flash) plans the searches; web look-ups stay with the reviewer
@@ -1784,6 +1828,7 @@ checked. Usage and seconds are summed over all rounds."""
                     add(u, s)
                     d = _plan_json(txt)
                     d["web"] = []
+                    d["_writer"] = pt["model"]
                     STATUS["es_planner_plans"] = STATUS.get("es_planner_plans", 0) + 1
                 except Exception as e:  # noqa: BLE001 - planner down / bad answer: the event reviewer plans as before
                     STATUS["es_planner_errors"] = STATUS.get("es_planner_errors", 0) + 1
@@ -1796,7 +1841,7 @@ checked. Usage and seconds are summed over all rounds."""
                 d = _plan_json(txt)
             planned[0] = True
             for q in [q for q in (d.get("queries") or []) if isinstance(q, dict)][:budget]:
-                run_es(q)
+                run_es(q, d.get("_writer") or target["model"])
             for w in [w for w in (d.get("web") or []) if isinstance(w, dict) and (w.get("search") or w.get("url"))][:wbudget]:
                 wn += 1
                 results.append(_web_lookup(wn, w, on_web))
@@ -1814,7 +1859,7 @@ checked. Usage and seconds are summed over all rounds."""
             print(f"corr_llm: login look-ups skipped: {type(e).__name__}: {str(e)[:120]}", file=sys.stderr)
         budget += len(std)  # standard look-ups do not use up the planner's own budget
         for q in std:
-            run_es(q)
+            run_es(q, "syn")
     user = prompt
     for _ in range(budget + wbudget + 1):  # each search round uses at least one look-up, so this always ends with decisions
         left, wleft = budget - n, wbudget - wn
@@ -1838,7 +1883,7 @@ checked. Usage and seconds are summed over all rounds."""
         if not qs and not ws:  # neither: ask once more for plain decisions
             break
         for q in qs[:left]:
-            run_es(q)
+            run_es(q, target["model"])
         for w in ws[:wleft]:
             wn += 1
             results.append(_web_lookup(wn, w, on_web))
@@ -2444,7 +2489,7 @@ def _ai_notes(aid, ids, E):
         for tag, eid in tags.items():
             lines = []
             n = rn.get(eid)
-            if n and (n.get("verdict") or n.get("summary")):
+            if n and n.get("same_event", True) and (n.get("verdict") or n.get("summary")):  # this event's own research only
                 lines.append(f"research verdict {n.get('verdict') or '?'}: {str(n.get('summary') or '')[:200]} {str(n.get('research') or '')[:300]}".strip())
             lines += ctx.get(tag, [])
             if lines:
@@ -2454,19 +2499,29 @@ def _ai_notes(aid, ids, E):
     return out
 
 
+def _takes_writer(f):
+    try:
+        import inspect
+        ps = inspect.signature(f).parameters
+        return "writer" in ps or any(p.kind == p.VAR_KEYWORD for p in ps.values())
+    except (TypeError, ValueError):
+        return False
+
+
 def _es_logger(aid, ids, mname):
-    def logq(q, res, err):  # every event reviewer look-up: corr_llm.db (AI pipeline pages) + audit log
+    def logq(q, res, err, writer=None):  # every event reviewer look-up: corr_llm.db (AI pipeline pages) + audit log
+        writer = str(writer or mname or "")[:80]
         if res and not err and isinstance(res.get("query"), dict):  # kept as a Kibana artifact of the links reviewed
             fd = esk.from_norm(res["query"], res.get("total"))
-            fd["_n"], fd["found"] = res.get("_n"), res.get("_brief") or ""
+            fd["_n"], fd["found"], fd["writer"] = res.get("_n"), res.get("_brief") or "", writer
             logq.found.append(fd)
         STATUS["es_queries_this_run"] = STATUS.get("es_queries_this_run", 0) + 1
         with _lock, _db() as c:
-            c.execute("INSERT INTO es_queries (ts, anchor, candidates, model, query, total, seconds, error) VALUES (?,?,?,?,?,?,?,?)",
+            c.execute("INSERT INTO es_queries (ts, anchor, candidates, model, query, total, seconds, error, writer) VALUES (?,?,?,?,?,?,?,?,?)",
                       (time.time(), aid, json.dumps(ids), mname, json.dumps(q, default=str)[:2000],
-                       (res or {}).get("total"), (res or {}).get("seconds"), err))
+                       (res or {}).get("total"), (res or {}).get("seconds"), err, writer))
         audit.action("Syn (event reviewer)", "aireview.esquery", outcome="failure" if err else "success", category="database",
-                     params={"query": q, "total": (res or {}).get("total"), "error": err}, target=aid, message=f"event reviewer searched Elasticsearch ({mname})")
+                     params={"query": q, "total": (res or {}).get("total"), "error": err, "writer": writer}, target=aid, message=f"event reviewer searched Elasticsearch ({mname})")
     logq.found = []
     return logq
 
@@ -2762,7 +2817,7 @@ def open_rows(max_age=60):
         except Exception as e:  # noqa: BLE001 - the pages and the reviewer work without it
             print(f"open_rows: {type(e).__name__}: {e}", file=sys.stderr)
             rows = _OPEN["rows"]
-        _OPEN.update(t=time.time(), rows=rows, m={m for r in rows for m in [r["eid"], *r["members"]]})
+        _OPEN.update(t=time.time(), rows=rows, m={m for r in rows for m in [r["eid"], *(r.get("variants") or {})]})  # the ones queued for review
     return _OPEN["rows"]
 
 
@@ -2802,14 +2857,20 @@ def review_base(get_base, latest_sid, rows=None):
     Returns (base, focus, open_ids, older_sids): focus = event ids whose groups are reviewed (newest run's events + open
     unlabelled rows), open_ids = the open unlabelled rows."""
     rows = open_rows() if rows is None else rows
-    ids = {m for r in rows for m in r["members"]} | {r["eid"] for r in rows}
+    ids = {m for r in rows for m in [*r["members"], *(r.get("variants") or {})]} | {r["eid"] for r in rows}
     with _db() as c:
         cov = {e: _cov(cv) for e, cv in c.execute("SELECT eid, covered FROM event_class WHERE eid IN (SELECT value FROM json_each(?))",
                                                      (json.dumps(sorted(ids)),))}
     nb = get_base(latest_sid) if latest_sid else None
     mix = _mixed_domain_labels(cov, (nb or {}).get("events") or {})  # labelled across two listed domains: label again
     lab = set(cov) - mix
-    todo = {r["eid"]: r.get("last_sid") for r in rows if not ({r["eid"], *r["members"]} & lab) or r["eid"] in mix}
+    # every variant is labelled on its own (no verdict is borrowed from an earlier variant of the same condition): the
+    # newest variant always, and every other variant (open_events VARIANT_REVIEW_H) that has no label of its own
+    todo = {}
+    for r in rows:
+        for v, sid in {**(r.get("variants") or {}), r["eid"]: r.get("last_sid")}.items():
+            if v not in lab or v in mix:
+                todo[v] = sid
     sids = sorted({s for s in todo.values() if s and s != latest_sid}, reverse=True)[:REVIEW_RUNS_MAX]
     base = dict(nb or {})
     E, R = dict(base.get("events") or {}), {a: list(lst) for a, lst in (base.get("related") or {}).items()}
@@ -3238,7 +3299,58 @@ def diverse(ids, E, cap):
     return out
 
 
-def _event_review(model, eid, base, rel_ids, sig, group=None, covered=None, meta=None):
+MEMBER_REVIEWS = 4  # kinds of group members a "suspicious" group label did not look at, reviewed on their own per group review
+
+
+def _ev_kind(eid, E):
+    """Kind of event for group coverage: the rule of a finding (f|dns-new-resolver, hf|...), else the event type."""
+    p = str(eid).split("|")
+    if p[0] in ("f", "hf") and len(p) > 1:
+        return p[0] + "|" + p[1]
+    return str((E.get(eid) or {}).get("type") or p[0])
+
+
+def _own_values(ev):
+    """Artifact values an event shows beyond its own device's addresses (resolver, domain, process, peer...), lower-case."""
+    try:
+        import kb
+        keys = kb.event_artifact_keys(ev or {})
+    except Exception:  # noqa: BLE001 - no artifacts: the member counts as not looked at
+        return set()
+    own = {"ip:" + str(i) for i in (ev or {}).get("host_ips") or []}
+    return {k.split(":", 1)[1].lower() for k in keys - own if ":" in k and not k.startswith("port:") and len(k.split(":", 1)[1]) >= 4}
+
+
+def unchecked_members(eid, members, E, evidence):
+    """Group members of a different kind than the anchor whose own artifacts appear nowhere in the group review's
+    look-ups or reason (evidence, lower-case text): {kind: [eid, ...]}, at most MEMBER_REVIEWS kinds, biggest first.
+    A suspicious group label is not copied onto these; each kind gets its own review instead."""
+    ak, out = _ev_kind(eid, E), {}
+    for m in members:
+        if m == eid or m not in E or _ev_kind(m, E) == ak:
+            continue
+        vals = _own_values(E[m])
+        if vals and any(v in evidence for v in vals):
+            continue
+        out.setdefault(_ev_kind(m, E), []).append(m)
+    return dict(sorted(out.items(), key=lambda kv: -len(kv[1]))[:MEMBER_REVIEWS])
+
+
+def _group_plan_hint(eid, E, cands):
+    """Look-ups-first hint for a group review: the other kinds of events in the group, so the searches cover them too."""
+    ak, by = _ev_kind(eid, E), {}
+    for n, (e, r) in enumerate(cands, 1):
+        k = _ev_kind(r["id"], E)
+        if k != ak:
+            by.setdefault(k, []).append(f"c{n}")
+    if not by:
+        return ""
+    kinds = "; ".join(f"{k.split('|')[-1]} ({', '.join(v[:6])})" for k, v in sorted(by.items(), key=lambda kv: -len(kv[1]))[:6])
+    return ("\nThe group also holds other kinds of events than the anchor: " + kinds + ". Their own artifacts (the resolver, domain, "
+            "process or peer each names) are search options too; plan whichever look-ups would best settle the group.")
+
+
+def _event_review(model, eid, base, rel_ids, sig, group=None, covered=None, meta=None, member_check=True):
     """Stage 2 for one correlated group: the event reviewer model gets the anchor event `eid`, the rest of its group
     (`rel_ids`: clef-related directly or through another member) and the notes, labels it in one reason paragraph and
     writes artifacts per directly related event (and the host / internet / DNS notes from those). With `group`
@@ -3271,12 +3383,19 @@ def _event_review(model, eid, base, rel_ids, sig, group=None, covered=None, meta
         sysmsg += NO_CANDS
     elif group and len(group) > 1:
         sysmsg += GROUP_NOTE
+    if (meta or {}).get("parent"):  # a member the group's suspicious label did not look at: judged on its own evidence
+        sysmsg += (f"\nThese events were part of a larger correlated group labelled suspicious on \"{str((meta or {})['parent'])[:120]}\", "
+                   "but that review never looked at them. Judge THEM on their own evidence; search their own artifacts.")
     logq = _es_logger(eid, rel_ids, mname) if es["enabled"] else None
     kw = dict(purpose="event-review", on_query=logq, system=sysmsg, schemas=(ESCHEMA, EQSCHEMA), fmts=(EFMT, EQFMT), base_tokens=900)
     notes, ainotes, esm = _owner_notes(eid, rel_ids, E), _ai_notes(eid, rel_ids, E), es["max"] if es["enabled"] else 0
     web = config()["web_search"]
     logw = _web_logger(eid, rel_ids, mname, "event-review") if web["enabled"] else None
-    kw.update(web_max=web["max"] if logw else 0, on_web=logw, memo_key=eid)
+    import hashlib
+    gkinds = sorted({_ev_kind(m, E) for m in (group or ()) if m in E})
+    # the memo key carries the group's kinds of events: a fast review of the anchor alone never stands in for its group's look-ups
+    mkey = eid + ("|g" + hashlib.sha1("|".join(gkinds).encode(), usedforsecurity=False).hexdigest()[:10] if len(gkinds) > 1 else "")
+    kw.update(web_max=web["max"] if logw else 0, on_web=logw, memo_key=mkey, plan_hint=_group_plan_hint(eid, E, cands) if group else "")
     t0 = time.time()
     usage, failed = {}, None
     try:
@@ -3336,12 +3455,22 @@ def _event_review(model, eid, base, rel_ids, sig, group=None, covered=None, meta
         else:
             a_iocs = event_iocs(c, eid)
         c.execute("DELETE FROM review_pending WHERE eid=?", (eid,))
+        later = {}
+        if group and member_check and a["label"] == "suspicious":  # what the group review actually looked at
+            memo_now = _memo_load(mkey) or {}
+            evidence = (reason0 + " " + json.dumps(logq.found if logq else [], default=str) + " "
+                        + json.dumps(memo_now.get("results") or [], default=str)).lower()
+            later = unchecked_members(eid, list(group), E, evidence)
+        skip = {m for ms_ in later.values() for m in ms_}
         if group:  # one review for the whole correlated group: every member gets the label, weighed against its own person's verdict
             OVm = owner_verdicts([m for m in group if m != eid and m in E], E)
             for m, (msig, mcov) in group.items():
                 if m == eid or m not in E:
                     continue
                 ml, mc, mo = apply_owner(a["label"], conf0, OVm.get(m), ti=ti_hold(E[m], OVm.get(m)))
+                if m in skip and ml == "suspicious" and not (mo and mo.get("applied")):
+                    continue  # not looked at: reviewed on its own below instead of inheriting "suspicious"
+                skip.discard(m)
                 mr = (f"Labelled with its correlated group ({len(group)} events, reviewed together on "
                       f"\"{str(E[eid].get('label') or eid)[:80]}\").\n\n" + reason0)[:REASON_MAX]
                 if mo and mo.get("applied"):
@@ -3374,6 +3503,17 @@ def _event_review(model, eid, base, rel_ids, sig, group=None, covered=None, meta
         print(f"corr_llm: host notes skipped: {e}", file=sys.stderr)
     if label == "suspicious":
         reopen_checked(eid, reason)
+    for kind, ms_ in later.items():  # members of another kind the suspicious group label never looked at: their own review, own look-ups
+        ms_ = [m for m in ms_ if m in skip]
+        if not ms_:
+            continue
+        sub = {m: (group or {})[m] for m in ms_}
+        try:
+            print(f"corr_llm: group {eid[:50]}: {len(ms_)} {kind} member(s) not looked at - reviewing them on their own", file=sys.stderr, flush=True)
+            _event_review(model, ms_[0], base, ms_[1:], sub[ms_[0]][0], group=sub if len(ms_) > 1 else None, covered=sub[ms_[0]][1],
+                          meta={"kind": "member", "parent": E[eid].get("label") or eid}, member_check=False)
+        except Exception as e:  # noqa: BLE001 - unlabelled members are picked up again on the next pass
+            print(f"corr_llm: member review {kind} failed: {type(e).__name__}: {str(e)[:200]}", file=sys.stderr, flush=True)
     return 1
 
 
@@ -3565,7 +3705,8 @@ def event_pass(base, now=None, focus=None, open_ids=()):
         c.executemany("INSERT OR REPLACE INTO review_pending (eid, settles, links, rereview, n, ts) VALUES (?,?,?,?,?,?)", pend)
         c.executemany("INSERT OR IGNORE INTO review_pending (eid, settles, links, rereview, n, ts, why) VALUES (?,NULL,0,0,1,?,?)",
                       [(m, now, w) for m, w in why.items()])
-    todo.sort(key=lambda t: (all(m in have for m in t[0]), -max(_SEV_RANK.get(sev_of(E[m]), 0) for m in t[0]), -len(t[0])))
+    # unlabelled first, then most severe, then newest (older variants being back-filled never hold up a fresh event)
+    todo.sort(key=lambda t: (all(m in have for m in t[0]), -max(_SEV_RANK.get(sev_of(E[m]), 0) for m in t[0]), -(t[5] or 0), -len(t[0])))
     todo = todo[:CLASS_PER_PASS]
     fast = fast[:FAST_PER_PASS]
     STATUS.update(classifying=len(todo) + len(fast), clef_stage="events" if todo or fast else "", pending_review=len({p[0] for p in pend}))
@@ -3937,21 +4078,25 @@ def es_overview(events, limit=50):
     with _db() as c:
         for src in ("reviewer", "research"):
             total, day = c.execute("SELECT COUNT(*), SUM(ts > ?) FROM es_queries WHERE COALESCE(source,'reviewer')=?", (now - 86400, src)).fetchone()
-            rows = c.execute("SELECT ts, anchor, model, query, total, seconds, error FROM es_queries WHERE COALESCE(source,'reviewer')=? ORDER BY ts DESC LIMIT ?",
+            rows = c.execute("SELECT ts, anchor, model, query, total, seconds, error, writer FROM es_queries WHERE COALESCE(source,'reviewer')=? ORDER BY ts DESC LIMIT ?",
                              (src, limit)).fetchall()
             recent = []
-            for ts, a, m, q, tot, s, err in rows:
+            for ts, a, m, q, tot, s, err, wr in rows:
                 try:
                     q = json.loads(q)
                 except ValueError:
                     pass
                 e = events.get(a) or {}
                 recent.append({"ts": ts, "anchor": a, "anchor_label": e.get("label") or a, "anchor_link": e.get("link") or "", "model": m,
-                               "query": q, "total": tot, "seconds": s, "error": err})
+                               "query": q, "total": tot, "seconds": s, "error": err, "writer": wr})
             out[src] = {"total": total or 0, "last_day": day or 0, "recent": recent}
     with _db() as c:
         rv, rv_es, pl, mm = c.execute("SELECT COUNT(*), SUM(COALESCE(es,0) > 0), SUM(COALESCE(planned,0)), SUM(COALESCE(memo,0)) FROM review_events WHERE ts > ? AND prompt + completion > 0 AND es IS NOT NULL",
                                       (now - 86400,)).fetchone()
+    with _db() as c:
+        wr = c.execute("SELECT COALESCE(writer,''), COUNT(*), SUM(ts > ?) FROM es_queries WHERE COALESCE(source,'reviewer')='reviewer' GROUP BY 1",
+                       (now - 86400,)).fetchall()
+    out["reviewer"]["by_writer"] = {w or "unknown": {"total": t or 0, "last_day": d or 0} for w, t, d in wr}
     out["reviewer"].update(reviews_day=rv or 0, reviews_es_day=rv_es or 0, planned_day=pl or 0, memo_day=mm or 0,
                            pct_reviews_es_day=round(100 * (rv_es or 0) / rv, 1) if rv else None)
     r = dict(out["reviewer"])  # old shape stays for the event reviewer

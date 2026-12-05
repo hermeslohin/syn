@@ -37,6 +37,29 @@ ADMIN_POST = ("/api/users", "/api/config/", "/api/llm/config", "/api/llm/esqueri
 DEFENDER_POST = ("/api/llm/review-limits",)  # analyst work (Review limits, suppress rules): defenders too, despite the /api/llm/review prefix
 
 
+def training_status():
+    import sqlite3
+    """state/training.db (written by the host's training collector, never by the dashboard): runs, plans and the latest
+    snapshot. Read-only; a missing or unreadable file is reported, not raised."""
+    p = os.path.join(STATE, "training.db")
+    if not os.path.exists(p):
+        return {"ok": False, "error": "no training status yet (the collector on the host has not run)"}
+    try:
+        c = sqlite3.connect(f"file:{p}?mode=ro", uri=True, timeout=5)
+        c.row_factory = sqlite3.Row
+        runs = []
+        for r in c.execute("SELECT * FROM runs ORDER BY COALESCE(finished, started, 0) DESC"):
+            d = dict(r)
+            d["loss"], d["evals"] = json.loads(d["loss"] or "[]"), json.loads(d["evals"] or "[]")
+            d.pop("log", None)
+            runs.append(d)
+        plan = [dict(r) for r in c.execute("SELECT * FROM plan ORDER BY ord, added")]
+        meta = {k: json.loads(v) for k, v in c.execute("SELECT k, v FROM meta")}
+    except (sqlite3.Error, ValueError) as e:
+        return {"ok": False, "error": f"training status unreadable: {type(e).__name__}"}
+    return {"ok": True, "now": time.time(), "runs": runs, "plan": plan, **meta}
+
+
 def watch_ids(user, role, reg=None):
     """Device identifiers a user's alerts are scoped to. None = all devices (never for the user role)."""
     ids = store.watch_ids(user, reg=reg)
@@ -1954,7 +1977,7 @@ class H(BaseHTTPRequestHandler):
                     return self._json({"error": "limit must be a whole number (0-5000)"}, 400)
                 return self._json(eventstore.open_events(types=set(q.get("type") or []) or None, sev=(q.get("sev") or [""])[0].lower() or None,
                                                          q=(q.get("q") or [""])[0] or None, limit=lim, merge=True,
-                                                         exclude={"vuln"}))  # Fix-list items live on the Fix list page (#/issues)
+                                                         exclude={"vuln", "alert"}))  # Fix-list items live on the Fix list page (#/issues), watcher alerts on Alerts (#/alerts)
             if path == "/api/events/times":  # Posture: when each event of the loaded range happened (Elasticsearch record times)
                 import eventstore
                 sid = (q.get("id") or ["latest"])[0]
@@ -1971,6 +1994,10 @@ class H(BaseHTTPRequestHandler):
                 import eventstore
                 e_ = (q.get("e") or [""])[0][:600]
                 return self._json(eventstore.detail(e_) if e_ else {"occurrences": [], "related": []})
+            if path == "/api/events/variant":  # Open events modal: one variant expanded (its own label, web, ES queries, artifacts)
+                import eventstore
+                e_ = (q.get("e") or [""])[0][:600]
+                return self._json(eventstore.variant_detail(e_) if e_ else {"error": "e required"}, 200 if e_ else 400)
             if path == "/api/verdict":  # AI verdict badge tapped: reviewer label, reason, pending/unreviewed reason, auto-close log
                 return self._json(autoclose.verdict_info((q.get("e") or [""])[0][:600], (q.get("t") or [""])[0][:40], (q.get("k") or [""])[0][:600]))
             if path == "/api/events/inputs":  # the events passed in to an event's AI determinations (Posture / Alerts pop-ups)
@@ -2083,6 +2110,10 @@ class H(BaseHTTPRequestHandler):
                 if path == "/api/risk":
                     return self._json(rr)
                 return self._json(lateral.build(res["raw"], res["analysis"], pol, rr, kbn))
+            if path == "/api/training":  # model training status (written by ~/syn-distill/trainstat.py into state/training.db); admins only
+                if not admin:
+                    return self._json({"error": "admins only"}, 403)
+                return self._json(training_status())
             if path == "/api/esqreview":  # Elasticsearch planning review: list (or ?id= one item with its prompt); admins only
                 if not admin:
                     return self._json({"error": "admins only"}, 403)
@@ -2324,14 +2355,14 @@ class H(BaseHTTPRequestHandler):
                     return self._send(403, "admins only", "text/plain")
                 with open(os.path.join(STATIC, "esqreview.html"), "rb") as f:
                     return self._send(200, f.read(), MIME[".html"], "no-store")
-            if path in ("/training", "/training/"):  # model-training status page written by ~/syn-distill/dash.py into the state dir; admins only
+            if path in ("/training", "/training/"):  # old address of the training status page: now the dashboard view #/training; admins only
                 if not admin:
                     return self._send(403, "admins only", "text/plain")
-                try:
-                    with open(os.path.join(STATE, "training_status.html"), "rb") as f:
-                        return self._send(200, f.read(), MIME[".html"], "no-store")
-                except OSError:
-                    return self._send(404, "no training status yet", "text/plain")
+                self.send_response(302)
+                self.send_header("Location", "/#/training")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return None
             if path in ("/", "/index.html"):
                 path = "/index.html"
             fn = os.path.normpath(os.path.join(STATIC, path.lstrip("/")))

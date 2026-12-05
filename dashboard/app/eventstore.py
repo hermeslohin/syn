@@ -270,6 +270,11 @@ def gkey(eid):
     return str(eid)
 
 
+# Each variant of an open event (same condition, different numbers) gets its own event reviewer label; no variant borrows
+# another's. Every variant of an open event is queued; NETMON_VARIANT_REVIEW_H > 0 limits it to variants seen that many hours back.
+VARIANT_REVIEW_H = float(os.environ.get("NETMON_VARIANT_REVIEW_H", "0"))
+
+
 def open_events(types=None, sev=None, q=None, limit=2000, merge=False, exclude=None, ids_only=False):
     """Unchecked, unresolved events (any age), most severe then newest first. Repeats of one condition are one row.
     exclude: event types left out entirely (rows, counts and total), e.g. {'vuln'} for the Open events page, whose
@@ -291,7 +296,8 @@ def open_events(types=None, sev=None, q=None, limit=2000, merge=False, exclude=N
                 continue
         g = groups.setdefault(gkey(eid), {"members": [], "first": r["first_seen"], "n": 0})
         g["members"].append(r); g["n"] += r["n"]; g["first"] = min(g["first"], r["first_seen"])
-    out, counts = [], {}
+    out, counts, vv = [], {}, {}
+    vcut = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(time.time() - VARIANT_REVIEW_H * 3600)) if VARIANT_REVIEW_H > 0 else ""
     for gk, g in groups.items():
         newest = g["members"][-1]
         refs = ack_refs(newest["eid"])
@@ -317,8 +323,10 @@ def open_events(types=None, sev=None, q=None, limit=2000, merge=False, exclude=N
         out.append({"eid": newest["eid"], "type": newest["type"], "label": newest["label"], "sev": newest["sev"], "link": newest["link"],
                     "t0": newest["t0"], "t1": newest["t1"], "item": d.get("item"), "members": [m["eid"] for m in g["members"][-12:]], "first_seen": g["first"], "last_seen": newest["last_seen"], "n": g["n"],
                     "et0": _emin(g["members"]), "et1": _emax(g["members"]), "repeats": len(g["members"]), "last_sid": newest["last_sid"], "ips": d.get("ips") or [], "acks": [{"type": t, "key": k} for t, k in dict.fromkeys(todo)]})
-    if ids_only:
-        return [{"eid": x["eid"], "members": x["members"], "last_sid": x["last_sid"]} for x in out]
+        if ids_only:
+            vv[newest["eid"]] = {m["eid"]: m["last_sid"] for m in g["members"] if str(m["last_seen"] or "") >= vcut}
+    if ids_only:  # variants: every variant (or those seen in the last VARIANT_REVIEW_H hours), each reviewed on its own -> its last_sid
+        return [{"eid": x["eid"], "members": x["members"], "last_sid": x["last_sid"], "variants": vv.get(x["eid"], {})} for x in out]
     if merge:
         out = merge_flows(out)
     out.sort(key=lambda e: (SEV_RANK.get((e["sev"] or "").lower(), 2), -(e["t1"] or 0), e["eid"]))
@@ -414,8 +422,10 @@ def extras(rows):
         print(f"eventstore extras: {e}", file=sys.stderr)
         N = C = U = {}
     for r in rows:
+        if r["eid"] in C:  # the event reviewer's label is the newest variant's own (never an earlier variant's)
+            out["classes"][r["eid"]] = C[r["eid"]]
         for m in reversed(r["members"]):
-            for src, dst in ((N, "notes"), (C, "classes"), (U, "unotes")):
+            for src, dst in ((N, "notes"), (U, "unotes")):
                 if m in src and r["eid"] not in out[dst]:
                     out[dst][r["eid"]] = src[m]
         out["seen"][r["eid"]] = {"n": r["n"], "first": r["first_seen"], "last": r["last_seen"]}
@@ -440,11 +450,9 @@ def advice_for(rows):
         print(f"eventstore advice: {e}", file=sys.stderr)
         return {}
     out = {}
-    for r in rows:
-        for m in reversed(r["members"]):
-            if m in A:
-                out[r["eid"]] = A[m]
-                break
+    for r in rows:  # the newest variant's own advice (an earlier variant's is not reused)
+        if r["eid"] in A:
+            out[r["eid"]] = A[r["eid"]]
     return out
 
 
@@ -508,6 +516,54 @@ def detail(eid):
     return {"fires": fires, "fires_since": since, "occurrences": occ[:500], "n_occurrences": len(occ), "by_event": by, "events": ev,
             "decisions": DI,
             "inputs_since": corr_llm.decision_inputs_since()}
+
+
+def variant_detail(eid):
+    """Open events modal, one variant expanded: everything the AI pipeline did for this variant on its own - the event
+    reviewer's label (its own, never a sibling variant's), web searches / page reads, Elasticsearch queries, related
+    events with their artifacts, and the events passed in to its determinations."""
+    import corr_llm
+    eid = str(eid)
+    cl = corr_llm.classes([eid], pending=True).get(eid)
+    web = web_research([eid], per=40).get(eid, [])
+    es = []
+    with corr_llm._db() as c:
+        q = json.dumps(eid)
+        for ts, anchor, cands, model, query, total, secs, err, src, wr in c.execute(
+                "SELECT ts, anchor, candidates, model, query, total, seconds, error, COALESCE(source,'reviewer'), writer FROM es_queries "
+                "WHERE anchor = ? OR (ts > ? AND instr(candidates, ?) > 0) ORDER BY ts DESC LIMIT 60", (eid, time.time() - 31 * 86400, q)):
+            try:
+                qq = json.loads(query or "null")
+            except ValueError:
+                qq = None
+            art = None
+            if isinstance(qq, dict):  # same shape as a link's "query" artifact, so the page opens it in Kibana
+                try:
+                    fd = corr_llm.esk.from_norm(qq, total)
+                    a = corr_llm.query_artifacts([{**fd, "why": qq.get("why") or "", "writer": wr or ""}])
+                    art = a[0] if a else None
+                except Exception:  # noqa: BLE001 - shown as text instead
+                    art = None
+            es.append({"ts": ts, "own": anchor == eid, "anchor": "" if anchor == eid else anchor, "model": model,
+                       "why": str((qq or {}).get("why") or "")[:400] if isinstance(qq, dict) else "", "text": "" if art else str(query or "")[:600],
+                       "art": art, "total": total, "seconds": secs, "error": str(err or "")[:200] or None, "source": src, "writer": wr})
+    R, partners = corr_llm.related_view({eid: {eid}})
+    by = []
+    for r in R.get(eid, []):
+        by.append({**r, "variants": 1})
+    DI = corr_llm.decision_inputs_view([eid])
+    ev = _ev_view(partners | {eid} | {x["id"] for L in DI.values() for d in L for x in d["inputs"]})
+    note = None
+    try:
+        import enrich
+        n = enrich.load([eid]).get(eid)
+        if n:
+            note = {**n, "same_event": bool(n.get("same_event"))}
+    except Exception as e:  # noqa: BLE001
+        print(f"variant_detail research: {e}", file=sys.stderr)
+    rows = [r for r in _c().execute("SELECT eid, label, first_seen, last_seen, n, et0, et1 FROM events WHERE eid=?", (eid,))]
+    return {"eid": eid, "event": dict(rows[0]) if rows else None, "class": cl, "web": web, "es": es, "note": note,
+            "by_event": {eid: by}, "decisions": {eid: DI.get(eid, [])}, "events": ev}
 
 
 def one(cands):

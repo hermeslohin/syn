@@ -96,6 +96,7 @@ class OpenEventsApi(unittest.TestCase):
         body = self.get("/api/events/open?type=vuln&q=nothing-matches")
         self.assertEqual(body["events"], [])
         self.assertNotIn("vuln", body["counts"])  # Fix-list items are on the Fix list page, never here (OE-19)
+        self.assertNotIn("alert", body["counts"])  # watcher alerts are on the Alerts page, never listed or counted here (OE-19)
         self.assertGreaterEqual(body["counts"].get("ids", 0), BULK + 1)
         self.assertGreaterEqual(body["total"], BULK + 5)
 

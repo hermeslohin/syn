@@ -117,5 +117,74 @@ class Ui(unittest.TestCase):
         self.assertIn('<b>Findings:</b> ${esc(d.found)}', rel)
 
 
+class Attribution(unittest.TestCase):
+    """REQ: LLM-11 - each search records who wrote it (Syn's standard look-ups, the planner, the reviewer) and who wrote its findings."""
+    def run_review(self, planner):
+        import esk
+        def complete(target, system, user, *a, **k):
+            if "STEP 1 of 2" in user:
+                return json.dumps({"queries": [{"source": "zeek", "match": {"source.ip": "10.0.0.5"}, "why": "Scanning?"}], "web": []}), {}, 0.1
+            if "SEARCHES AND RESULTS" in user:
+                return json.dumps({"findings": [{"n": i, "summary": f"s{i}"} for i in range(1, 9)]}), {}, 0.1
+            return json.dumps({"decisions": [{"id": "anchor", "label": "benign", "confidence": 0.8, "artifacts": []}]}), {}, 0.1
+        seen = []
+        def logq(norm, res, err, writer=None):
+            seen.append(writer)
+            if res:
+                fd = esk.from_norm(norm, res.get("total"))
+                fd["_n"], fd["found"], fd["writer"] = res.get("_n"), "", writer
+                logq.found.append(fd)
+        logq.found = []
+        anchor = {"type": "ids", "label": "x", "t0": 1796400000, "ips": ["10.20.1.5"]}
+        with mock.patch.object(corr_llm, "_complete", side_effect=complete), \
+                mock.patch.object(corr_llm, "es_planner_target", return_value=planner), \
+                mock.patch.object(corr_llm, "lookup_plan", return_value=True), \
+                mock.patch.object(corr_llm, "_internal", return_value=True), \
+                mock.patch.object(corr_llm, "_host_name_for", return_value="box1"), \
+                mock.patch.object(corr_llm, "fleet_hosts", return_value={"box1"}), \
+                mock.patch.object(corr_llm, "broker", side_effect=lambda p, b, timeout=60: {"total": 3, "query": b["query"]}):
+            corr_llm._ask_full({"provider": "lmstudio", "model": "rev"}, anchor, [], {}, es_max=2, on_query=logq)
+        return seen, logq.found
+
+    def test_planner_and_standard_writers(self):
+        """A planned search records the planner as writer, Syn's standard look-ups record syn, and findings record the reviewer.
+        REQ: LLM-11"""
+        seen, found = self.run_review({"provider": "p2", "model": "plan-m"})
+        self.assertEqual(seen[0], "plan-m")
+        self.assertIn("syn", seen)
+        self.assertTrue(all(d.get("found_by") == "rev" for d in found))
+        art = corr_llm.query_artifacts(found)
+        self.assertIn('"writer":"syn"', "".join(a["meta"] for a in art))
+        self.assertIn('"found_by":"rev"', art[0]["meta"])
+
+    def test_reviewer_writer_without_planner(self):
+        """Without a planner the reviewer is recorded as the search's writer.
+        REQ: LLM-11"""
+        seen, _ = self.run_review(None)
+        self.assertEqual(seen[0], "rev")
+
+    def test_old_logger_without_writer_still_works(self):
+        """A query logger that takes no writer argument still gets every search.
+        REQ: LLM-11"""
+        got = []
+        with mock.patch.object(corr_llm, "_complete", side_effect=lambda *a, **k: (json.dumps({"queries": [{"source": "zeek", "match": {"source.ip": "1.2.3.4"}, "why": "w"}], "web": []}) if "STEP 1 of 2" in a[2] else json.dumps({"decisions": []}), {}, 0.1)), \
+                mock.patch.object(corr_llm, "es_planner_target", return_value=None), \
+                mock.patch.object(corr_llm, "lookup_plan", return_value=True), \
+                mock.patch.object(corr_llm, "broker", side_effect=lambda p, b, timeout=60: {"total": 1, "query": b["query"]}):
+            try:
+                corr_llm._ask_full({"provider": "lmstudio", "model": "r"}, {"type": "ids", "label": "x", "t0": None}, [], {}, es_max=1, on_query=lambda q, r, e: got.append(q))
+            except Exception:  # noqa: BLE001 - empty decisions may end the review; only the logging call matters
+                pass
+        self.assertTrue(got)
+
+    def test_ui_labels(self):
+        """The related-events view labels standard look-ups, the planner and who found the result.
+        REQ: LLM-11"""
+        rel = open(os.path.join(STATIC, "related.js")).read()
+        self.assertIn("Syn standard look-up", rel)
+        self.assertIn("planned by ${esc(d.writer)}", rel)
+        self.assertIn("· by ${esc(d.found_by)}", rel)
+
+
 if __name__ == "__main__":
     unittest.main()
