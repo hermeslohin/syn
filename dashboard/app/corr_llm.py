@@ -994,7 +994,10 @@ connection or a listening port, how it was started and by whom, who is logged in
 autostart entries exist, what the event logs say, and which files sit where (with their hashes and timestamps).
 
 Choose, for at most {mx} of the HOSTS below, at most 3 artifacts each, ONLY from that host's list. Set only the params an
-artifact lists (REQUIRED ones must be set); keep globs narrow (a folder, not a whole disk) and time windows short. For example:
+artifact lists (REQUIRED ones must be set); keep globs narrow (a folder, not a whole disk) and time windows short. Long lists
+(processes, sockets, autoruns, services, logs) are cut to their first rows, so FILTER them to what the event is about: the
+artifact's own *Regex params (process name, command line, address, port, user) and, on any artifact, RowMatch (keep rows
+matching a regex over the whole row) / RowExclude (drop rows matching it), e.g. RowMatch "sshd|10\\.0\\.0\\.5|:4444". For example:
 - a connection, listener, scan or beacon from / to the host -> the sockets with their programs (or the listening ports), the processes;
 - a login, SSH, RDP or brute-force event -> the SSH logins / wtmp logins or the event logs for the event's time (Security channel,
   logon event ids such as 4624|4625|4648), the interactive accounts;
@@ -1158,19 +1161,10 @@ def _vr_lookups(target, anchor, cands, prompt, purpose, memo_key=None):
     allowed artifacts per host, the host broker collects them, and the rows come back as <host_result> blocks for the
     Elasticsearch planner and the event reviewer. -> (results, usage or None, seconds). Never raises."""
     cfg = config()["velociraptor"]
-    if not (cfg["enabled"] and cfg["integration"]):
+    ctx = vr_context(anchor, cands)
+    if not ctx:
         return [], None, 0.0
-    import velociraptor as vrmod
-    events = [anchor] + [c[0] for c in (cands or [])]
-    text = " ".join(str(e.get("label") or "") for e in events)
-    ips = [str(ip) for e in events for ip in (e.get("ips") or [])]
-    hosts = vrmod.match(text, ips, _vr_clients())
-    if not hosts:
-        return [], None, 0.0
-    by_name = {h["hostname"].lower(): h for h in hosts}
-    by_name.update({h["short"]: h for h in hosts})
-    listing = "\n".join(f'- {h["hostname"]} ({h["os"] or "unknown OS"}):\n' + "\n".join("    " + x for x in vrmod.catalog_text(h["os"]))
-                        for h in hosts)
+    by_name, listing = ctx["by_name"], ctx["listing"]
     pt = vr_planner_target(target)
     t0 = time.time()
     try:
@@ -1182,43 +1176,77 @@ def _vr_lookups(target, anchor, cands, prompt, purpose, memo_key=None):
         print(f"corr_llm: Velociraptor planner failed: {type(e).__name__}: {str(e)[:160]}", file=sys.stderr)
         STATUS["vr_errors"] = STATUS.get("vr_errors", 0) + 1
         return [], None, round(time.time() - t0, 2)
-    out, done, focus = [], set(), _vr_focus(events)
+    out, done = [], set()
     for item in [x for x in plan if isinstance(x, dict)]:
-        h = by_name.get(str(item.get("host") or "").strip().lower()) or by_name.get(str(item.get("host") or "").strip().lower().split(".")[0])
+        h = _vr_host(by_name, item.get("host"))
         if not h or h["client_id"] in done or len(done) >= cfg["max"]:
             continue
-        allowed = set(a["name"] for a in vrmod.catalog(h["os"]))
-        asked = [a for a in (item.get("artifacts") or []) if isinstance(a, (str, dict))]
-        arts = [a for a in asked if _vr_name(a) in allowed][:3]
-        if not arts:
-            if asked:
-                vr_audit("Syn (event reviewer)", h["hostname"], h["client_id"], asked, None,
-                         "refused: not allowed or switched off: " + ", ".join(_vr_name(a) for a in asked)[:200], str(item.get("why") or ""), memo_key or anchor.get("label"))
-            continue
         done.add(h["client_id"])
-        why = str(item.get("why") or "")[:300]
-        try:
-            r = broker("/velociraptor", {"action": "collect", "client_id": h["client_id"], "artifacts": arts, "focus": focus}, timeout=210)
-        except Exception as e:  # noqa: BLE001 - reported to the model, the review goes on
-            err = str(e)[:200]
-            _vr_record(memo_key or anchor.get("label"), h["hostname"], h["client_id"], [_vr_name(a) for a in arts], 0, None, False, err, pt["model"], why)
-            vr_audit("Syn (event reviewer)", h["hostname"], h["client_id"], arts, None, err, why, memo_key or anchor.get("label"))
-            out.append(f'<host_result host="{h["hostname"]}" artifacts="{",".join(arts)}" error="{_attr(err)}"></host_result>')
-            continue
-        STATUS["vr_lookups"] = STATUS.get("vr_lookups", 0) + 1
-        vr_audit("Syn (event reviewer)", h["hostname"], h["client_id"], arts, r, None, why, memo_key or anchor.get("label"))
-        rows = sum(int(x.get("rows") or 0) for x in r.get("results") or [])
-        _vr_record(memo_key or anchor.get("label"), h["hostname"], h["client_id"], _vr_done(r), rows, r.get("seconds"),
-                   bool(r.get("results")) and all(x.get("cached") for x in r.get("results") or []), r.get("error") or _vr_skip(r), pt["model"], why)
-        for x in r.get("results") or []:
-            ps = ", ".join(f"{k}={v}" for k, v in (x.get("params") or {}).items())
-            out.append(f'<host_result host="{h["hostname"]}" artifact="{_attr(x.get("artifact"))}"' + (f' params="{_attr(ps)}"' if ps else "") +
-                       f' why="{_attr(why)}">{_attr_body(x.get("text"))}</host_result>')
-        if r.get("skipped"):
-            out.append(f'<host_result host="{h["hostname"]}" error="not collected: {_attr(_vr_skip(r))}"></host_result>')
-        if r.get("error"):
-            out.append(f'<host_result host="{h["hostname"]}" error="{_attr(r["error"])}"></host_result>')
+        out += vr_run(h, item.get("artifacts"), item.get("why"), pt["model"], memo_key or anchor.get("label"), ctx["focus"])
     return out, u, s_
+
+
+def vr_context(anchor, cands):
+    """The Velociraptor hosts these events name -> {by_name, listing (artifacts + params per host, for a prompt), focus}, or
+    None when Velociraptor is off or no event names an enrolled host."""
+    cfg = config()["velociraptor"]
+    if not (cfg["enabled"] and cfg["integration"]):
+        return None
+    import velociraptor as vrmod
+    events = [anchor] + [c[0] for c in (cands or [])]
+    text = " ".join(str(e.get("label") or "") for e in events)
+    ips = [str(ip) for e in events for ip in (e.get("ips") or [])]
+    hosts = vrmod.match(text, ips, _vr_clients())
+    if not hosts:
+        return None
+    by_name = {h["hostname"].lower(): h for h in hosts}
+    by_name.update({h["short"]: h for h in hosts})
+    listing = "\n".join(f'- {h["hostname"]} ({h["os"] or "unknown OS"}):\n' + "\n".join("    " + x for x in vrmod.catalog_text(h["os"]))
+                        for h in hosts)
+    return {"by_name": by_name, "listing": listing, "focus": _vr_focus(events)}
+
+
+def _vr_host(by_name, name):
+    n = str(name or "").strip().lower()
+    return by_name.get(n) or by_name.get(n.split(".")[0])
+
+
+def vr_run(h, asked, why, model, anchor_key, focus):
+    """Collect the requested artifacts (with their filter params) from one host -> [<host_result> blocks]. Never raises."""
+    import velociraptor as vrmod
+    out = []
+    allowed = set(a["name"] for a in vrmod.catalog(h["os"]))
+    asked = [a for a in (asked or []) if isinstance(a, (str, dict))]
+    arts = [a for a in asked if _vr_name(a) in allowed][:3]
+    why = str(why or "")[:300]
+    if not arts:
+        if asked:
+            err = "refused: not allowed or switched off: " + ", ".join(_vr_name(a) for a in asked)[:200]
+            vr_audit("Syn (event reviewer)", h["hostname"], h["client_id"], asked, None, err, why, anchor_key)
+            out.append(f'<host_result host="{h["hostname"]}" error="{_attr(err)}"></host_result>')
+        return out
+    try:
+        r = broker("/velociraptor", {"action": "collect", "client_id": h["client_id"], "artifacts": arts, "focus": focus}, timeout=210)
+    except Exception as e:  # noqa: BLE001 - reported to the model, the review goes on
+        err = str(e)[:200]
+        _vr_record(anchor_key, h["hostname"], h["client_id"], [_vr_name(a) for a in arts], 0, None, False, err, model, why)
+        vr_audit("Syn (event reviewer)", h["hostname"], h["client_id"], arts, None, err, why, anchor_key)
+        out.append(f'<host_result host="{h["hostname"]}" artifacts="{_attr(",".join(_vr_name(a) for a in arts))}" error="{_attr(err)}"></host_result>')
+        return out
+    STATUS["vr_lookups"] = STATUS.get("vr_lookups", 0) + 1
+    vr_audit("Syn (event reviewer)", h["hostname"], h["client_id"], arts, r, None, why, anchor_key)
+    rows = sum(int(x.get("rows") or 0) for x in r.get("results") or [])
+    _vr_record(anchor_key, h["hostname"], h["client_id"], _vr_done(r), rows, r.get("seconds"),
+               bool(r.get("results")) and all(x.get("cached") for x in r.get("results") or []), r.get("error") or _vr_skip(r), model, why)
+    for x in r.get("results") or []:
+        ps = ", ".join(f"{k}={v}" for k, v in (x.get("params") or {}).items())
+        out.append(f'<host_result host="{h["hostname"]}" artifact="{_attr(x.get("artifact"))}"' + (f' params="{_attr(ps)}"' if ps else "") +
+                   f' why="{_attr(why)}">{_attr_body(x.get("text"))}</host_result>')
+    if r.get("skipped"):
+        out.append(f'<host_result host="{h["hostname"]}" error="not collected: {_attr(_vr_skip(r))}"></host_result>')
+    if r.get("error"):
+        out.append(f'<host_result host="{h["hostname"]}" error="{_attr(r["error"])}"></host_result>')
+    return out
 
 
 def _vr_name(a):
@@ -1358,6 +1386,19 @@ ES_SOURCES = """  - zeek: Zeek network logs: conn, dns, ssl, http, ssh, rdp, smb
   - endpoint: Elastic Agent endpoint events: process, network, file (host.name, process.*, user.name)
   - auth: Linux auth logs from Elastic Agent (sshd/sudo: event.outcome, user.name, source.ip)"""
 
+VR_REVIEW_MAX = 3  # Velociraptor follow-up look-ups the event reviewer may ask for per event (on top of the planner's)
+VR_REVIEW_SYSTEM = """
+HOST LOOK-UPS (Velociraptor, read-only): when the CURRENT HOST STATE you have does not settle a decision - a list was cut to
+its first rows, or you need a different process, socket, file, login, service or log line - ask the host directly
+(you have {left} left for this event). Answer {{"decisions": [], "queries": [], "host": [...]}} with up to {left} items:
+  {{"host": "<host from HOSTS>", "name": "<artifact>", "params": [{{"name": "<param>", "value": "<value>"}}], "why": "..."}}
+ALWAYS filter to what you are looking for, so the rows you need are not cut off: the artifact's own *Regex params
+(process name / path / command line, address, port, user, service name, event id ...) and, on any artifact,
+RowMatch (keep only rows matching a regex over the whole row) or RowExclude (drop rows matching it). Use the event's
+program, path, address, port, account or hash as the filter, e.g. RowMatch "/usr/bin/timeout|38303ab228750a3f".
+HOSTS and the artifacts / params allowed on each:
+{hosts}
+"""
 WEB_SYSTEM = """
 WEB LOOK-UPS: when public knowledge would settle a decision (what a domain, public IP owner/ASN, IDS signature, CVE,
 software, process or service is, whether it is known-benign or known-malicious) you may search the web or read a public page
@@ -1385,7 +1426,12 @@ ES_QPROPS = {  # one Elasticsearch look-up (es_context.build validates every par
 QSCHEMA = {"type": "object", "properties": {"decisions": SCHEMA["properties"]["decisions"], "queries": {"type": "array", "items": {
     "type": "object", "properties": ES_QPROPS, "required": ["source", "why"]}},
     "web": {"type": "array", "items": {"type": "object", "properties": {"search": {"type": "string"}, "url": {"type": "string"}, "why": {"type": "string"}},
-                                        "required": ["why"]}}},
+                                        "required": ["why"]}},
+    "host": {"type": "array", "items": {"type": "object", "properties": {
+        "host": {"type": "string"}, "name": {"type": "string"},
+        "params": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string"}, "value": {"type": "string"}},
+                                              "required": ["name", "value"]}},
+        "why": {"type": "string"}}, "required": ["host", "name", "why"]}}},
     "required": ["decisions", "queries"]}
 # planning step (look-ups first): the answer can only be look-ups, so the model cannot skip straight to decisions
 PSCHEMA = {"type": "object", "properties": {"queries": QSCHEMA["properties"]["queries"], "web": QSCHEMA["properties"]["web"]},
@@ -2339,6 +2385,13 @@ checked. Usage and seconds are summed over all rounds."""
         add(hu, hs)
         results.extend(hres)
     hctx = ("\n\nCURRENT HOST STATE (Velociraptor):\n" + "\n".join(hres)) if hres else ""
+    vctx = None
+    if budget or wbudget:  # the reviewer may ask the hosts follow-up questions while it decides
+        try:
+            vctx = vr_context(anchor, cands)
+        except Exception as e:  # noqa: BLE001 - reviews work without host look-ups
+            print(f"corr_llm: host look-ups unavailable: {type(e).__name__}: {str(e)[:120]}", file=sys.stderr)
+    hbudget, hn = (VR_REVIEW_MAX if vctx else 0), 0
     if memo:  # searched recently: reuse those results (and their [W] ids, so citations still resolve)
         results[:] = memo["results"]
         if on_web is not None:
@@ -2401,18 +2454,19 @@ checked. Usage and seconds are summed over all rounds."""
         for q in std:
             run_es(q, "syn")
     user = prompt
-    for _ in range(budget + wbudget + 1):  # each search round uses at least one look-up, so this always ends with decisions
-        left, wleft = budget - n, wbudget - wn
+    for _ in range(budget + wbudget + hbudget + 1):  # each search round uses at least one look-up, so this always ends with decisions
+        left, wleft, hleft = budget - n, wbudget - wn, hbudget - hn
         user = prompt + ("\n\nRESULTS OF YOUR EARLIER SEARCHES:\n" + "\n".join(results) if results else "")
-        if left <= 0 and wleft <= 0:
+        if left <= 0 and wleft <= 0 and hleft <= 0:
             if budget or wbudget:
                 user += "\n\nNo searches left: decide every candidate now."
             break
         sysq = SYS + (ES_SYSTEM.format(left=left, sources=ES_SOURCES) if left > 0 else "") + (WEB_SYSTEM.format(left=wleft) if wleft > 0 else "") + \
+            (VR_REVIEW_SYSTEM.format(left=hleft, hosts=vctx["listing"]) if hleft > 0 else "") + \
             (CITE_RULE if any(r.startswith("<web_result") for r in results) else "") + \
             (IOC_RULE if any(r.startswith("<ioc_hunt") for r in results) else "") + \
             (HOST_RULE if any(r.startswith("<host_result") for r in results) else "")
-        txt, u, s = _complete(target, sysq, user, base_tokens + 300 * len(cands) + 120 * (max(left, 0) + max(wleft, 0)), purpose, actor,
+        txt, u, s = _complete(target, sysq, user, base_tokens + 300 * len(cands) + 120 * (max(left, 0) + max(wleft, 0) + max(hleft, 0)), purpose, actor,
                               queries=True, schemas=schemas, fmts=fmts)
         add(u, s)
         d = _json(txt)
@@ -2422,8 +2476,17 @@ checked. Usage and seconds are summed over all rounds."""
             summarize()
             planner_done(d["decisions"])
             return d["decisions"], {**usage, **extra()}, round(secs, 2)
-        if not qs and not ws:  # neither: ask once more for plain decisions
+        hs = [x for x in (d.get("host") or []) if isinstance(x, dict) and x.get("name")] if hleft > 0 else []
+        if not qs and not ws and not hs:  # none: ask once more for plain decisions
             break
+        for x in hs[:hleft]:
+            hn += 1
+            h = _vr_host(vctx["by_name"], x.get("host"))
+            if not h:
+                results.append(f'<host_result host="{_attr(x.get("host"))}" error="not a host in HOSTS"></host_result>')
+                continue
+            results.extend(vr_run(h, [{"name": x.get("name"), "params": x.get("params") or []}], x.get("why"), target["model"],
+                                  memo_key or anchor.get("label"), vctx["focus"]))
         for q in qs[:left]:
             run_es(q, target["model"])
         for w in ws[:wleft]:

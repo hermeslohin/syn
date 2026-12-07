@@ -96,16 +96,28 @@ ARTIFACTS = {
                                 ["OSPath", "Size", "Mode", "MTime", "ATime", "CTime", "BTime", "Hash.SHA256", "Hash.MD5"]),
 }
 # Parameters a caller may set: artifact -> {parameter: kind}. Anything else is refused. Kinds are validated in _param().
+# The *Regex filters are the artifacts' own: the host only returns matching rows, so a big list is not cut down to its first rows.
+_NET_FILTERS = {"IPRegex": "regex", "PortRegex": "regex", "ProcessNameRegex": "regex", "UsernameRegex": "regex",
+                "ConnectionStatusRegex": "regex", "ProcessPathRegex": "regex", "CommandLineRegex": "regex"}
 PARAMS = {
-    "Linux.Search.FileFinder": {"SearchFilesGlob": "path", "MoreRecentThan": "ftime", "ModifiedBefore": "ftime"},
+    "Linux.Sys.Pslist": {"processRegex": "regex"},
+    "MacOS.Sys.Pslist": {"processRegex": "regex"},
+    "Windows.System.Pslist": {"ProcessRegex": "regex", "PidRegex": "regex", "ExePathRegex": "regex", "CommandLineRegex": "regex",
+                              "UsernameRegex": "regex"},
+    "Linux.Network.NetstatEnriched": _NET_FILTERS,
+    "MacOS.Network.Netstat": _NET_FILTERS,
+    "Windows.System.Services": {"NameRegex": "regex", "DisplayNameRegex": "regex", "PathNameRegex": "regex"},
+    "Linux.Search.FileFinder": {"SearchFilesGlob": "path", "MoreRecentThan": "ftime", "ModifiedBefore": "ftime", "ExcludePathRegex": "regex"},
     "MacOS.Search.FileFinder": {"SearchFilesGlob": "path", "MoreRecentThan": "ftime", "ModifiedBefore": "ftime"},
     "Windows.Search.FileFinder": {"Glob": "winpath", "MoreRecentThan": "ftime", "ModifiedBefore": "ftime"},
     "Custom.Syn.Windows.RegistryKey": {"KeyGlob": "regkey"},
     "Linux.Forensics.Journal": {"DateAfter": "time", "DateBefore": "time", "IdentifierRegex": "regex", "IocRegex": "regex"},
     "Windows.EventLogs.EvtxHunter": {"DateAfter": "time", "DateBefore": "time", "ChannelRegex": "regex", "IdRegex": "regex",
-                                     "ProviderRegex": "regex", "IocRegex": "regex"},
+                                     "ProviderRegex": "regex", "IocRegex": "regex", "WhitelistRegex": "regex"},
     "Windows.System.TaskScheduler": {"Username": "regex"},
+    "Linux.Sysinternals.Autoruns": {"Categories": "autoruns_cats"},
 }
+AUTORUNS_CATS = ("Logon", "Services", "ScheduledTasks", "Boot", "Hijacks", "Loader", "Network", "Browser", "DeviceMount", "Applications")
 REQUIRED = {"Linux.Search.FileFinder": "SearchFilesGlob", "MacOS.Search.FileFinder": "SearchFilesGlob",
             "Windows.Search.FileFinder": "Glob", "Custom.Syn.Windows.RegistryKey": "KeyGlob"}
 # Always set, whatever the caller asks: nothing is uploaded, no YARA, hashes on, listening sockets only, logs bounded in time.
@@ -119,6 +131,9 @@ FORCED = {
     "Windows.System.TaskScheduler": {"AlsoUpload": "N", "UploadCommands": "N"},
     "Windows.Sys.StartupItems": {"AlsoUpload": "N"},
 }
+# Row filters every artifact takes, applied by Syn to the collected rows (all columns, case-insensitive) before they are
+# summarised: RowMatch keeps only matching rows, RowExclude drops matching rows. Never sent to the host.
+ROW_FILTERS = {"RowMatch": "regex", "RowExclude": "regex"}
 TIME_DEFAULT = {"Linux.Forensics.Journal": "DateAfter", "Windows.EventLogs.EvtxHunter": "DateAfter"}  # unset -> the last 24 h
 LOG_MAX_DAYS = 30        # a time parameter may reach back at most this far
 PARAM_HELP = {"path": "absolute path glob, first folder literal (e.g. /etc/ssh/*, /home/*/.ssh/authorized_keys, /tmp/**)",
@@ -126,7 +141,9 @@ PARAM_HELP = {"path": "absolute path glob, first folder literal (e.g. /etc/ssh/*
               "regkey": "registry key glob under HKEY_LOCAL_MACHINE or HKEY_USERS (e.g. HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run\\*)",
               "ftime": "time: ISO 8601 (2026-12-07T15:00:00Z) or relative (30m, 24h, 7d, 365d)",
               "time": f"time: ISO 8601 (2026-12-07T15:00:00Z) or relative (30m, 24h, 7d), at most {LOG_MAX_DAYS} days back",
-              "regex": "regular expression, at most 200 characters"}
+              "regex": "regular expression, at most 200 characters",
+              "autoruns_cats": "comma list of categories to read instead of all of them (all can pass 5000 rows and be cancelled): "
+                               + ", ".join(AUTORUNS_CATS)}
 # noisy columns never sent to a model (unless an artifact asks for them in its preferred columns)
 _DROP = re.compile(r"(?i)^(hash|md5|sha1|sha256|times|memoryinfo|childrentree|callchain|_.*|fqdn_?|osp?ath_?|endtime|hwm|.*Mask)$")
 _GLOB_META = re.compile(r"[*?\[{]")
@@ -173,6 +190,12 @@ def _param(kind, v):
         raise ValueError("parameter value empty, too long or with control characters")
     if kind == "time":
         return _time(v)
+    if kind == "autoruns_cats":
+        cats = {c.strip().lower() for c in v.split(",") if c.strip()}
+        bad = cats - {c.lower() for c in AUTORUNS_CATS}
+        if not cats or bad:
+            raise ValueError(f"unknown autoruns categories {sorted(bad)} (allowed: {', '.join(AUTORUNS_CATS)})")
+        return ",".join(c for c in AUTORUNS_CATS if c.lower() in cats)
     if kind == "ftime":
         return _time(v, max_days=0)
     if kind == "regex":
@@ -222,7 +245,7 @@ def normalize(item):
         raise ValueError(f"artifact {name[:80]!r} is not on the allowed list")
     if name in disabled():
         raise ValueError(f"{name} is switched off (Configuration > Integrations > Velociraptor)")
-    allowed = PARAMS.get(name, {})
+    allowed = {**PARAMS.get(name, {}), **ROW_FILTERS}
     out = {}
     for k, v in raw.items():
         if v in (None, ""):
@@ -235,6 +258,8 @@ def normalize(item):
     if name in TIME_DEFAULT and TIME_DEFAULT[name] not in out:
         out[TIME_DEFAULT[name]] = _time("24h")
     out.update(FORCED.get(name, {}))
+    if "Categories" in out:  # the artifact takes one switch per category, and All overrides them
+        out.update({"All": "N", **{c: "Y" for c in out.pop("Categories").split(",")}})
     return name, out
 
 
@@ -264,7 +289,7 @@ def catalog(os_name=None):
     names = artifacts_for(os_name) if os_name else [n for n in ARTIFACTS if n not in disabled()]
     out = []
     for n in names:
-        ps = PARAMS.get(n, {})
+        ps = {**PARAMS.get(n, {}), **ROW_FILTERS}
         out.append({"name": n, "what": ARTIFACTS[n][0],
                     "params": {k: ("REQUIRED " if REQUIRED.get(n) == k else "") + PARAM_HELP[t] for k, t in ps.items()}})
     return out
@@ -410,8 +435,18 @@ def _val(v):
     return re.sub(r"\s+", " ", str(v).replace("\x00", " ")).strip()[:240]
 
 
-def summarize(artifact, rows, focus=None, cap=TEXT_CAP):
-    """Rows -> short text: preferred columns only, rows naming a focus term (event address, port, program) first."""
+def summarize(artifact, rows, focus=None, cap=TEXT_CAP, filters=None):
+    """Rows -> short text: preferred columns only, rows naming a focus term (event address, port, program) first.
+    filters: {RowMatch, RowExclude} regexes over every column of a row (case-insensitive)."""
+    filters = filters or {}
+    keep_rx = re.compile(filters["RowMatch"], re.I) if filters.get("RowMatch") else None
+    drop_rx = re.compile(filters["RowExclude"], re.I) if filters.get("RowExclude") else None
+    total, filtered = len(rows), 0
+    if keep_rx or drop_rx:
+        def _txt(r):
+            return json.dumps(r, default=str, ensure_ascii=False)
+        kept = [r for r in rows if (not keep_rx or keep_rx.search(_txt(r))) and not (drop_rx and drop_rx.search(_txt(r)))]
+        filtered, rows = total - len(kept), kept
     cols = ARTIFACTS.get(artifact.split("/")[0], (None, None, None, None))[3]
     focus = [str(f).lower() for f in (focus or []) if f and len(str(f)) >= 2]
     if artifact.split("/")[0] in ("Linux.Sys.LastUserLogin", "Linux.Syslog.SSHLogin", "Linux.Forensics.Journal", "Windows.EventLogs.EvtxHunter"):
@@ -437,8 +472,9 @@ def summarize(artifact, rows, focus=None, cap=TEXT_CAP):
             break
         out.append(line)
         used += len(line) + 1
-    head = f"{len(rows)} rows" + (f", {hits} naming the event's addresses / ports / programs (shown first)" if focus else "") + \
-        (f"; first {len(out)} shown" if len(out) < len(lines) else "") + (f"; {kthreads} kernel threads left out" if kthreads else "")
+    head = f"{total} rows" + (f", {len(rows)} left after the row filter" if filtered or keep_rx or drop_rx else "") + (f", {hits} naming the event's addresses / ports / programs (shown first)" if focus else "") + \
+        (f"; first {len(out)} of {len(lines)} shown - set a filter param (the artifact's *Regex, or RowMatch / RowExclude) to see "
+         "the rest" if len(out) < len(lines) else "") + (f"; {kthreads} kernel threads left out" if kthreads else "")
     return head + "\n" + "\n".join(out)
 
 
@@ -481,13 +517,17 @@ def collect(client_id, artifacts, focus=None, wait=WAIT_S):
                 seen.add(n)
                 keep.append((n, p))
         reqs = keep
-    caller = {n: {k: v for k, v in p.items() if k in PARAMS.get(n, {})} for n, p in reqs}  # what the caller set (forced values left out)
+    caller = {n: {k: v for k, v in p.items() if k in PARAMS.get(n, {}) or k in ROW_FILTERS} for n, p in reqs}  # what the caller set (forced values left out)
+    filt = {n: {k: v for k, v in p.items() if k in ROW_FILTERS} for n, p in reqs}
+    reqs = [(n, {k: v for k, v in p.items() if k not in ROW_FILTERS}) for n, p in reqs]  # the host never sees the row filters
     t0, results, todo = time.time(), [], []
     with _lock:
         for n, p in reqs:
             hit = _results.get((client_id, n, json.dumps(p, sort_keys=True)))
-            if hit and time.time() - hit[0] < RESULT_TTL:
-                results.append({**hit[1], "cached": True})
+            if hit and time.time() - hit[0] < RESULT_TTL:  # cached rows, filtered for this request
+                e = hit[1]
+                results.append({"artifact": n, "params": caller.get(n) or {}, "rows": len(e["_rows"]),
+                                "text": summarize(n, e["_rows"], focus, filters=filt.get(n)), "cached": True})
             else:
                 todo.append((n, p))
     flow, err = None, None
@@ -518,10 +558,10 @@ def collect(client_id, artifacts, focus=None, wait=WAIT_S):
                 except RuntimeError as e:
                     if s_ is None or not rows:
                         err = err or str(e)[:200]
-            entry = {"artifact": n, "params": caller.get(n) or {}, "rows": len(rows), "text": summarize(n, rows, focus)}
+            entry = {"artifact": n, "params": caller.get(n) or {}, "rows": len(rows), "text": summarize(n, rows, focus, filters=filt.get(n))}
             if rows or not err:
                 with _lock:
-                    _results[(client_id, n, json.dumps(p, sort_keys=True))] = (time.time(), entry)
+                    _results[(client_id, n, json.dumps(p, sort_keys=True))] = (time.time(), {"_rows": rows})
             results.append({**entry, "cached": False})
     with _lock:
         for k in [k for k, v in _results.items() if time.time() - v[0] > RESULT_TTL]:

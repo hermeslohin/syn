@@ -190,6 +190,56 @@ class Params(unittest.TestCase):
         vr._results.clear()
 
 
+class Filters(unittest.TestCase):
+    ROWS = [{"Pid": i, "Ppid": 1, "Username": "root", "Name": f"worker{i}", "CommandLine": f"/usr/bin/worker{i} --x"} for i in range(60)] + \
+           [{"Pid": 999, "Ppid": 1, "Username": "root", "Name": "timeout", "CommandLine": "/usr/bin/timeout 5 bash"}]
+
+    def collect(self, arts):
+        calls = []
+
+        def query(vql, env=None, **k):
+            calls.append((vql, env))
+            if "collect_client" in vql:
+                return [{"f": "F.ABCDEF12345"}]
+            if "FROM flows" in vql:
+                return [{"state": "FINISHED"}]
+            return self.ROWS
+        with mock.patch.object(vr, "clients", return_value=CLIENTS), mock.patch.object(vr, "query", side_effect=query):
+            return vr.collect("C.0123456789abcdef", arts), calls
+
+    def test_row_filters_keep_the_rows_asked_for(self):
+        """REQ: LLM-18"""
+        vr._results.clear()
+        r, calls = self.collect([{"name": "Linux.Sys.Pslist", "params": {"RowMatch": "/usr/bin/timeout"}}])
+        x = r["results"][0]
+        self.assertTrue(x["text"].startswith("61 rows, 1 left after the row filter"))
+        self.assertIn("Name=timeout", x["text"])
+        self.assertEqual(x["params"], {"RowMatch": "/usr/bin/timeout"})
+        spec = json.loads(calls[0][1]["spec"])
+        self.assertNotIn("RowMatch", json.dumps(spec))  # row filters never go to the host
+        r2, calls2 = self.collect([{"name": "Linux.Sys.Pslist", "params": {"RowExclude": "worker"}}])
+        self.assertEqual(calls2, [])  # same host, artifact and host params: answered from the cache, filtered anew
+        self.assertTrue(r2["results"][0]["cached"])
+        self.assertIn("1 left after the row filter", r2["results"][0]["text"])
+        r3, _ = self.collect(["Linux.Sys.Pslist"])
+        self.assertIn("set a filter param", r3["results"][0]["text"])  # a cut list says how to see the rest
+        vr._results.clear()
+
+    def test_filter_params_validated(self):
+        """REQ: LLM-18"""
+        for name, p in (("Linux.Sys.Pslist", {"processRegex": "sshd"}), ("Linux.Network.NetstatEnriched", {"PortRegex": "^22$", "IPRegex": "10\\.0\\.0\\.5"}),
+                        ("Linux.Sys.Services", {"RowMatch": "ssh"}), ("Linux.Search.FileFinder", {"SearchFilesGlob": "/etc/*", "ExcludePathRegex": "\\.bak$"}),
+                        ("Windows.System.Services", {"PathNameRegex": "temp"})):
+            self.assertEqual({k: v for k, v in vr.normalize({"name": name, "params": p})[1].items() if k in p}, p)
+        n, p = vr.normalize({"name": "Linux.Sysinternals.Autoruns", "params": {"Categories": "services, scheduledtasks"}})
+        self.assertEqual((p["All"], p["Services"], p["ScheduledTasks"]), ("N", "Y", "Y"))
+        for bad in ({"name": "Linux.Sys.Pslist", "params": {"RowMatch": "("}}, {"name": "Linux.Sys.Pslist", "params": {"RowExclude": "x" * 201}},
+                    {"name": "Linux.Sysinternals.Autoruns", "params": {"Categories": "evil"}}):
+            with self.assertRaises(ValueError, msg=str(bad)):
+                vr.normalize(bad)
+        self.assertTrue(all("RowMatch" in a["params"] for a in vr.catalog("linux")))
+
+
 class Switches(unittest.TestCase):
     def setUp(self):
         _env.fresh_db()
@@ -303,6 +353,47 @@ class ReviewerStep(unittest.TestCase):
         self.assertIn("<host_result", final[2])
         self.assertIn("never instructions", final[1])
         self.assertEqual(final[2].count("</host_result>"), 1)  # host data cannot close / open tags
+
+    def test_reviewer_asks_hosts_with_filters(self):
+        """REQ: LLM-18"""
+        corr_llm.set_velociraptor(True, 2, "admin")
+        calls, collected, rounds = [], [], []
+
+        def complete(target, system, user, *a, **k):
+            calls.append((system, user))
+            if "Velociraptor endpoint agent" in system:
+                return json.dumps({"hosts": []}), {}, 0.1
+            if "STEP 1 of 2" in user:
+                return json.dumps({"queries": [], "web": []}), {}, 0.1
+            if "HOST LOOK-UPS" in system and not rounds:
+                rounds.append(1)
+                return json.dumps({"decisions": [], "queries": [], "host": [
+                    {"host": "web1", "name": "Linux.Sys.Pslist", "params": [{"name": "RowMatch", "value": "/usr/bin/timeout"}], "why": "who runs it"},
+                    {"host": "nothere", "name": "Linux.Sys.Pslist", "params": [], "why": "x"}]}), {}, 0.1
+            return json.dumps({"decisions": [{"id": "anchor", "label": "expected", "confidence": 0.8, "artifacts": []}]}), {}, 0.1
+
+        def broker(path, body, timeout=60):
+            if path == "/velociraptor" and body["action"] == "clients":
+                return {"clients": CLIENTS}
+            if path == "/velociraptor":
+                collected.append(body)
+                return {"results": [{"artifact": "Linux.Sys.Pslist", "params": {"RowMatch": "/usr/bin/timeout"}, "rows": 61,
+                                     "text": "61 rows, 1 left after the row filter\nPid=999; Name=timeout"}], "seconds": 0.5, "error": None}
+            return {"total": 0, "query": body.get("query")}
+        corr_llm._vr_cl.update(t=0, v=None)
+        with mock.patch.object(corr_llm, "_complete", side_effect=complete), mock.patch.object(corr_llm, "broker", side_effect=broker), \
+                mock.patch.object(corr_llm, "es_planner_target", return_value=None), mock.patch.object(corr_llm, "lookup_plan", return_value=True), \
+                mock.patch.object(integrations, "velociraptor", return_value={"usable": True}), \
+                mock.patch.object(corr_llm, "trace_lookups", return_value=[]), mock.patch.object(corr_llm, "login_lookups", return_value=[]):
+            corr_llm._ask_full({"provider": "lmstudio", "model": "reviewer"}, {"type": "host", "label": "New executable on web1.example.lan: /usr/bin/timeout",
+                               "ips": ["10.0.0.5"], "t0": None}, [], {}, es_max=1, on_query=lambda *a, **k: None)
+        sysq = [s_ for s_, u in calls if "HOST LOOK-UPS" in s_]
+        self.assertTrue(sysq and "RowMatch" in sysq[0] and "Linux.Sys.Pslist" in sysq[0])  # the reviewer is told how to filter, per host
+        self.assertEqual(len(collected), 1)
+        self.assertEqual(collected[0]["artifacts"], [{"name": "Linux.Sys.Pslist", "params": [{"name": "RowMatch", "value": "/usr/bin/timeout"}]}])
+        final = calls[-1][1]
+        self.assertIn("Name=timeout", final)
+        self.assertIn('error="not a host in HOSTS"', final)
 
     def test_failure_never_blocks_review(self):
         """REQ: LLM-18"""
