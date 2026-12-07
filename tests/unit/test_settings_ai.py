@@ -5,6 +5,7 @@ updated_by stamped, and (where cheap) that the setting changes behaviour. No net
 import os, sys; sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__)))); import _env  # noqa: E401,E402
 
 import json  # noqa: E402
+import time  # noqa: E402
 import unittest  # noqa: E402
 from unittest import mock  # noqa: E402
 
@@ -412,6 +413,69 @@ class ReviewLimits(_Base):
         self.assertEqual((P["alarm_medium-ids_high"]["links"], P["alarm_medium-ids_high"]["mode"]), (1, "review"))
         self.assertEqual(P["seg_low-vuln_high"]["links"], 0)  # every pair is listed, linked or not
         self.assertEqual((v["limit_range"], v["window_range"], v["discard_range"]), (200, 525600, 3650))
+
+    def test_limits_view_counts_last_24h(self):
+        """The type-pair counts are the distinct candidate links seen in the last 24 h of 5-minute snapshots, not only the
+        newest map: a link from an earlier snapshot counts once, a link last seen more than 24 h ago is dropped, and a
+        nightly / time-range map (window over 6 h) is not recorded. The newest snapshot's own count is kept per pair.
+        REQ: SET-29"""
+        def wipe():
+            with corr_llm._db() as c:
+                c.execute("DELETE FROM link_seen")
+        wipe()
+        self.addCleanup(wipe)  # corr_llm has its own DB file, not emptied by fresh_db()
+        now = time.time()
+        ev = {"ids|a": _ev("ids", "sig a"), "vuln|z": _ev("vuln", "cve z", "low"), "vuln|old": _ev("vuln", "cve old", "low")}
+        earlier = {"events": ev, "window": [now - 3900, now - 3600], "related": {"ids|a": [{"id": "vuln|z", "score": 5, "why": []},
+                                                                                             {"id": "vuln|b", "score": 5, "why": []}]}}
+        self.assertEqual(corr_llm.record_links(earlier, now=now), 1)  # vuln|b is not an event of that map
+        self.assertEqual(corr_llm.record_links({**earlier, "window": [now - 3900, now - 3600]}, now=now), 1)  # same link again: once
+        old = {"events": {**ev, "vuln|gone": _ev("vuln", "cve gone", "low")}, "window": [now - 26 * 3600, now - 25 * 3600],
+               "related": {"ids|a": [{"id": "vuln|old", "score": 5, "why": []}]}}
+        corr_llm.record_links(old, now=now)
+        night = {"events": ev, "window": [now - 24 * 3600, now], "related": {"vuln|z": [{"id": "vuln|old", "score": 5, "why": []}]}}
+        self.assertEqual(corr_llm.record_links(night, now=now), 0)
+        v = corr_llm.limits_view(BASE)
+        P = {p["pair"]: p for p in v["pairs"]}
+        self.assertEqual(v["total"], 5)  # 4 in the newest map + ids|a-vuln|z from the earlier snapshot
+        self.assertEqual((P["ids_high-vuln_low"]["links"], P["ids_high-vuln_low"]["snapshot"]), (4, 3))
+        self.assertEqual(P["vuln_low-vuln_low"]["links"], 0)  # the nightly map's link was not recorded
+        self.assertEqual((v["snapshot"]["links"], v["links_hours"]), (4, 24))
+        self.assertLessEqual(abs(v["links_since"] - (now - 3600)), 5)  # counting since the oldest kept record
+        K = {k["key"]: k for k in v["kinds"]}  # Event kinds: the newest snapshot's kinds at least
+        self.assertEqual((K["ids:a"]["snapshot"], K["ids:a"]["mode"]), (1, "review"))
+
+    def test_kind_catalog_lists_stored_kinds(self):
+        """Event kinds lists every kind of the stored events of the last 30 days (not only the newest snapshot), with
+        24 h / 30 day counts; alerts by their alert key.
+        REQ: LLM-03"""
+        import store
+        from datetime import datetime, timezone
+        now = time.time()
+        iso = lambda t: datetime.fromtimestamp(t, timezone.utc).isoformat()  # noqa: E731
+        with store.connect() as c:
+            c.execute("DELETE FROM events")
+            c.execute("DELETE FROM alerts")
+            for eid, typ, ls in (("f|upload-spike|10.0.0.5|a", "finding", now - 600), ("f|upload-spike|10.0.0.6|b", "finding", now - 5 * 86400),
+                                 ("f|nxdomain-spike|10.0.0.5|c", "finding", now - 3600), ("alert|9", "alert", now - 60),
+                                 ("f|old-kind|10.0.0.5|d", "finding", now - 40 * 86400), ("f|ti-domain|10.0.0.5|e", "finding", now - 60)):
+                c.execute("INSERT INTO events (eid, type, first_seen, last_seen) VALUES (?,?,?,?)", (eid, typ, iso(ls), iso(ls)))
+            c.execute("INSERT INTO alerts (id, ts, key, text, severity) VALUES (9, ?, 'newmac|aa:bb:cc', 'new device', 'high')", (now - 60,))
+        corr_llm._KCAT.update(t=0, v={})
+        cat = corr_llm.kind_catalog(now)
+        self.assertEqual(cat["finding:upload-spike"], {"day": 1, "month": 2})
+        self.assertEqual(cat["finding:nxdomain-spike"], {"day": 1, "month": 1})
+        self.assertEqual(cat["alert:newmac"], {"day": 1, "month": 1})
+        self.assertNotIn("finding:old-kind", cat)
+        self.assertNotIn("finding:ti-domain", cat)  # no longer an event kind
+        import kinddesc  # every kind explains itself on hover
+        self.assertIn("internet", kinddesc.describe("host:hnet-in"))
+        self.assertTrue(kinddesc.describe("alert:host-hnet-in").startswith("Live alert: the host accepted"))
+        self.assertIn("uploaded", kinddesc.describe("finding:upload-spike"))
+        self.assertEqual(kinddesc.describe("ids:ET FOO"), "Suricata rules whose name starts with 'ET FOO'.")
+        self.assertTrue(kinddesc.describe("finding:beacon-unlabelled"))  # classdefs label fallback
+        self.assertTrue(kinddesc.describe("zzz:unknown"))
+        corr_llm._KCAT.update(t=0, v={})
 
 
 # ---------------------------------------------------------------- clef.py: decision model settings

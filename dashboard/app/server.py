@@ -32,8 +32,8 @@ ROOT = os.environ.get("NETMON_DIR", "/netmon")
 USER_GET = {"/api/tuning", "/api/me", "/api/account", "/api/site", "/api/alerts", "/api/push/key", "/api/push/prefs", "/api/my"}
 USER_POST = {"/api/logout", "/api/account/password", "/api/account/welcome", "/api/push/subscribe", "/api/push/unsubscribe", "/api/push/test",
              "/api/alerts/read", "/api/kb/event", "/api/audit/view", "/api/research/request"}  # /api/kb/event: own notes on own devices' events only (checked below)
-ADMIN_POST = ("/api/users", "/api/config/", "/api/llm/config", "/api/llm/esqueries", "/api/llm/websearch", "/api/llm/lookupplan", "/api/llm/webcache", "/api/llm/clef", "/api/llm/notes", "/api/llm/research", "/api/llm/review", "/api/aireview/clear-", "/api/llm/providers",
-              "/api/llm/chat-es", "/api/esqreview")  # chat-es: an Elasticsearch-search switch (ACCESS_CONTROL.md: admin only)
+ADMIN_POST = ("/api/users", "/api/config/", "/api/llm/config", "/api/llm/esqueries", "/api/llm/websearch", "/api/llm/lookupplan", "/api/llm/velociraptor", "/api/llm/webcache", "/api/llm/clef", "/api/llm/notes", "/api/llm/research", "/api/llm/review", "/api/aireview/clear-", "/api/llm/providers",
+              "/api/llm/chat-es", "/api/llm/chat-vr", "/api/esqreview", "/api/esqgrade")  # chat-es: an Elasticsearch-search switch (ACCESS_CONTROL.md: admin only)
 DEFENDER_POST = ("/api/llm/review-limits",)  # analyst work (Review limits, suppress rules): defenders too, despite the /api/llm/review prefix
 
 
@@ -766,6 +766,21 @@ def read_acks():
     return store.acks_load()
 
 
+_ACKS_BODY = {"sig": None, "raw": None, "gz": None}
+_ACKS_BODY_LOCK = threading.Lock()
+
+
+def acks_body():
+    """GET /api/acks, serialized and gzipped once per change of the check-offs (store.acks_sig) instead of on every
+    page load (~0.15 s of CPU for ~9 MB of JSON, which every other request waited on). Returns (raw bytes, gzip bytes)."""
+    sig = store.acks_sig()
+    with _ACKS_BODY_LOCK:
+        if _ACKS_BODY["sig"] != sig:
+            raw = json.dumps(store.acks_load(), separators=(",", ":"), default=str).encode()
+            _ACKS_BODY.update(sig=sig, raw=raw, gz=gzip.compress(raw, 5))
+        return _ACKS_BODY["raw"], _ACKS_BODY["gz"]
+
+
 def write_ack(typ, key, checked, note="", label="", by=""):
     """Check-off store: {type: {key: {at, note, label, by}}}. Atomic replace."""
     with _ack_lock:
@@ -773,6 +788,10 @@ def write_ack(typ, key, checked, note="", label="", by=""):
 
 
 _issues = {"sig": None, "val": None}
+# Open events count (the menu badge every page asks for): kept for OPEN_COUNT_TTL s; any POST (check-off, verdict, suppress
+# rule ...) drops it at once, background changes (ingest, auto-close) show within the TTL.
+_OPEN_COUNT = {"val": None, "at": 0.0, "gen": 0}
+OPEN_COUNT_TTL = 30
 
 
 _CORR = {}  # sid -> (cache key, correlation map); .clear() drops them all
@@ -1154,14 +1173,15 @@ class H(BaseHTTPRequestHandler):
         self.send_header("Content-Length", "0")
         self.end_headers()
 
-    def _send(self, code, body, ctype, cache="no-store"):
+    def _send(self, code, body, ctype, cache="no-store", pre_gz=None):
+        """pre_gz: the body already gzipped (a cached response), sent as is to clients that accept gzip."""
         if isinstance(body, str):
             body = body.encode()
         if self.command == "POST" and not getattr(self, "_body_read", False):
             self.close_connection = True  # body not (fully) read: don't reuse this connection
         gz = "gzip" in self.headers.get("Accept-Encoding", "") and len(body) > 1024
         if gz:
-            body = gzip.compress(body, 5)
+            body = pre_gz if pre_gz is not None else gzip.compress(body, 5)
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
@@ -1270,9 +1290,14 @@ class H(BaseHTTPRequestHandler):
 
     def do_POST(self):
         self._code, self._aud, self._body_read = None, {"path": urlparse(self.path).path}, False
+        ro = self._aud["path"] in ("/api/audit/view", "/api/login")  # page-view records / sign-in change no event
+        if not ro:
+            _OPEN_COUNT.update(val=None, gen=_OPEN_COUNT["gen"] + 1)  # a change may close / reopen events: recount on next ask
         try:
             self._do_post()
         finally:  # every POST is a user action: one audit entry with the outcome (status code), secrets redacted
+            if not ro:
+                _OPEN_COUNT.update(val=None, gen=_OPEN_COUNT["gen"] + 1)  # and once more after it landed (a count taken meanwhile is stale)
             a = self._aud
             body = a.get("body") if isinstance(a.get("body"), dict) else {}
             user = a.get("user") or (str(body.get("username", ""))[:64] if a["path"] == "/api/login" else None)
@@ -1427,10 +1452,10 @@ class H(BaseHTTPRequestHandler):
                 return self._json({**r, "review": review_job(), "admin": True})
             if u.path == "/api/llm/config":  # choose the model of the event reviewer (also used by the review job), event research or the chat
                 sec, prov, model = str(body.get("section", "")), str(body.get("provider", "")), str(body.get("model", ""))[:120]
-                if sec == "es_writer" and not prov:
-                    return self._json({"ok": True, sec: corr_llm.set_es_writer("", "", user)})
-                if sec == "es_writer" and (prov == "claude-app" or llm_allowed(prov, model)):
-                    return self._json({"ok": True, sec: corr_llm.set_es_writer(prov, model, user)})
+                if sec == "vr_planner" and (not prov or llm_allowed(prov, model)):  # Velociraptor planner; none = the event reviewer's model
+                    res = corr_llm.set_vr_planner(prov, model if prov else "", user)
+                    print(f"llm config: {user} set vr_planner -> {prov or 'event reviewer'}/{model if prov else ''}", file=sys.stderr)
+                    return self._json({"ok": True, sec: res})
                 if sec == "es_planner" and not prov:  # no dedicated planner: the event reviewer plans its own searches
                     res = corr_llm.set_es_planner("", "", user)
                     print(f"llm config: {user} set es_planner -> none (event reviewer plans)", file=sys.stderr)
@@ -1450,6 +1475,15 @@ class H(BaseHTTPRequestHandler):
                     res = research_settings()
                 print(f"llm config: {user} set {sec} -> {prov}/{model}", file=sys.stderr)
                 return self._json({"ok": True, sec: res})
+            if u.path == "/api/esqgrade":  # admin (ADMIN_POST): weekly grading of the Elasticsearch planner
+                import esqgrade
+                if body.get("action") != "save":
+                    return self._json({"error": "unknown action"}, 400)
+                try:
+                    return self._json({"ok": True, "item": esqgrade.save(str(body.get("id") or ""), body.get("place"), body.get("missed"),
+                                                                         body.get("same"), body.get("better"), user)})
+                except (ValueError, KeyError) as e:
+                    return self._json({"error": str(e)}, 400)
             if u.path == "/api/esqreview":  # admin (ADMIN_POST): Elasticsearch planning review - save verdicts / run own search
                 import esqreview
                 try:
@@ -1470,6 +1504,10 @@ class H(BaseHTTPRequestHandler):
                 except (TypeError, ValueError, RuntimeError) as e:
                     return self._json({"error": str(e)[:300]}, 400)
                 return self._json({"error": "bad action"}, 400)
+            if u.path == "/api/llm/chat-vr":  # may the Ask AI chat collect Velociraptor host state
+                res = corr_llm.set_chat_vr(bool(body.get("enabled")), user)
+                print(f"llm chat-vr: {user} set enabled={res['enabled']}", file=sys.stderr)
+                return self._json({"ok": True, "chat_vr": res})
             if u.path == "/api/llm/chat-es":  # may the Ask AI chat search Elasticsearch
                 res = corr_llm.set_chat_es(bool(body.get("enabled")), user)
                 print(f"llm chat-es: {user} set enabled={res['enabled']}", file=sys.stderr)
@@ -1504,6 +1542,13 @@ class H(BaseHTTPRequestHandler):
                 res = corr_llm.set_lookup_plan(bool(body.get("enabled")), user)
                 print(f"llm lookupplan: {user} set enabled={res['enabled']}", file=sys.stderr)
                 return self._json({"ok": True, "lookup_plan": res})
+            if u.path == "/api/llm/velociraptor":  # Velociraptor host look-ups before the event review: on/off, hosts per event
+                try:
+                    res = corr_llm.set_velociraptor(bool(body.get("enabled")), body.get("max", corr_llm.VR_MAX_DEFAULT), user)
+                except (TypeError, ValueError) as e:
+                    return self._json({"error": str(e)[:200]}, 400)
+                print(f"llm velociraptor: {user} set enabled={res['enabled']} max={res['max']}", file=sys.stderr)
+                return self._json({"ok": True, "velociraptor": res})
             if u.path == "/api/llm/websearch":  # may the event reviewer search the web (Integrations > Web search, e.g. Firecrawl), how often per event
                 try:
                     res = corr_llm.set_web_search(bool(body.get("enabled")), body.get("max"), user)
@@ -1578,7 +1623,7 @@ class H(BaseHTTPRequestHandler):
                 return self._json({"ok": True, "restored": n})
             if u.path == "/api/llm/review-limits":  # which candidate links the event reviewer never sees (admin and defender: DEFENDER_POST)
                 try:
-                    corr_llm.set_limits(user, body.get("skip_pairs"), body.get("exclude"), body.get("unexclude"), body.get("max_links"), body.get("rule"), body.get("unrule"), body.get("pair_modes"), classify=body.get("classify"), window=body.get("window"), discard_days=body.get("discard_days"))
+                    corr_llm.set_limits(user, body.get("skip_pairs"), body.get("exclude"), body.get("unexclude"), body.get("max_links"), body.get("rule"), body.get("unrule"), body.get("pair_modes"), classify=body.get("classify"), window=body.get("window"), discard_days=body.get("discard_days"), event_kinds=body.get("event_kinds"))
                 except ValueError as e:
                     print(f"review-limits: {user}: rejected: {e}", file=sys.stderr)
                     return self._json({"error": str(e)[:300]}, 400)
@@ -1968,16 +2013,24 @@ class H(BaseHTTPRequestHandler):
                     return self._json({"error": str(ex).replace("broker: ", "")[:300]}, 502)
                 return self._json(res) if res is not None else self._json({"error": "not found"}, 404)
             if path == "/api/acks":
-                return self._json(read_acks())
+                raw, gz = acks_body()
+                return self._send(200, raw, "application/json", pre_gz=gz)
             if path == "/api/events/open":  # every unchecked event, any age (persisted in sqlite `events`)
                 import eventstore
                 try:
                     lim = max(0, min(int((q.get("limit") or ["2000"])[0]), 5000))  # 0 = counts only; never negative (a slice from the end)
                 except ValueError:
                     return self._json({"error": "limit must be a whole number (0-5000)"}, 400)
-                return self._json(eventstore.open_events(types=set(q.get("type") or []) or None, sev=(q.get("sev") or [""])[0].lower() or None,
-                                                         q=(q.get("q") or [""])[0] or None, limit=lim, merge=True,
-                                                         exclude={"vuln", "alert"}))  # Fix-list items live on the Fix list page (#/issues), watcher alerts on Alerts (#/alerts)
+                plain = lim == 0 and not (q.get("type") or q.get("sev") or q.get("q"))
+                if plain and _OPEN_COUNT["val"] is not None and time.time() - _OPEN_COUNT["at"] < OPEN_COUNT_TTL:
+                    return self._json(_OPEN_COUNT["val"])  # the menu badge on every page: ~1 s of merging otherwise
+                gen = _OPEN_COUNT["gen"]
+                res = eventstore.open_events(types=set(q.get("type") or []) or None, sev=(q.get("sev") or [""])[0].lower() or None,
+                                             q=(q.get("q") or [""])[0] or None, limit=lim, merge=True,
+                                             exclude={"vuln", "alert"})  # Fix-list items live on the Fix list page (#/issues), watcher alerts on Alerts (#/alerts)
+                if plain and gen == _OPEN_COUNT["gen"]:  # not if a check-off landed while counting
+                    _OPEN_COUNT.update(val=res, at=time.time())
+                return self._json(res)
             if path == "/api/events/times":  # Posture: when each event of the loaded range happened (Elasticsearch record times)
                 import eventstore
                 sid = (q.get("id") or ["latest"])[0]
@@ -2114,6 +2167,11 @@ class H(BaseHTTPRequestHandler):
                 if not admin:
                     return self._json({"error": "admins only"}, 403)
                 return self._json(training_status())
+            if path == "/api/esqgrade":  # weekly grading of the Elasticsearch planner (this week's events + weekly KPIs); admins only
+                if not admin:
+                    return self._json({"error": "admins only"}, 403)
+                import esqgrade
+                return self._json(esqgrade.view())
             if path == "/api/esqreview":  # Elasticsearch planning review: list (or ?id= one item with its prompt); admins only
                 if not admin:
                     return self._json({"error": "admins only"}, 403)
@@ -2151,6 +2209,29 @@ class H(BaseHTTPRequestHandler):
                 except ValueError:
                     dys, stp, tzm = 7, 30, 0
                 return self._json(gpustat.series(dys, stp, tzm))
+            if path == "/api/endpoints/velociraptor":  # Endpoints page: which hosts run Velociraptor and whether look-ups work
+                import vrstats
+                return self._json(vrstats.endpoints())
+            if path == "/api/aireview/velociraptor":  # monitoring: Velociraptor host look-ups (vrstats, REQ LLM-20)
+                import vrstats
+                try:
+                    dys, tzm = int((q.get("days") or ["1"])[0]), int((q.get("tz") or ["0"])[0])
+                except ValueError:
+                    dys, tzm = 1, 0
+                return self._json(vrstats.view(dys, tzm))
+            if path == "/api/aireview/esplanner":  # monitoring: Elasticsearch planner searches, tokens and use in verdicts (esplanner)
+                import esplanner
+                try:
+                    dys, tzm = int((q.get("days") or ["1"])[0]), int((q.get("tz") or ["0"])[0])
+                except ValueError:
+                    dys, tzm = 1, 0
+                out = esplanner.view(dys, tzm, corr_llm.es_planner_target())
+                try:  # the admin's weekly grades of the planner (esqgrade), shown as two KPIs
+                    import esqgrade
+                    out["grades"] = esqgrade.stats()[-12:]
+                except Exception as e:  # noqa: BLE001 - the card works without them
+                    print(f"esqgrade stats: {type(e).__name__}: {e}", file=sys.stderr)
+                return self._json(out)
             if path == "/api/aireview/tokens":  # monitoring: tokens per hour/day of the decision model + event reviewer (aiusage)
                 import aiusage
                 try:
@@ -2350,6 +2431,19 @@ class H(BaseHTTPRequestHandler):
                 if role == "user":
                     return self._json({"prefs": store.prefs_get(user), "devices": assigned_devices(user), "locked": True})
                 return self._json({"prefs": store.prefs_get(user), "devices": device_catalog()})
+            if path in ("/esqgrade", "/esqgrade/"):  # Elasticsearch planner grading page; admins only
+                if not admin:
+                    return self._send(403, "admins only", "text/plain")
+                with open(os.path.join(STATIC, "esqgrade.html"), "rb") as f:
+                    return self._send(200, f.read(), MIME[".html"], "no-store")
+            if path in ("/esqtesting", "/esqtesting/"):  # syn-esquery testing report (written by ~/syn-distill/esq/esqtest_report.py); admins only
+                if not admin:
+                    return self._send(403, "admins only", "text/plain")
+                try:
+                    with open(os.path.join(STATE, "syn-esquery-testing.html"), "rb") as f:
+                        return self._send(200, f.read(), MIME[".html"], "no-store")
+                except FileNotFoundError:
+                    return self._send(404, "report not written yet", "text/plain")
             if path in ("/esqreview", "/esqreview/"):  # Elasticsearch planning review page; admins only
                 if not admin:
                     return self._send(403, "admins only", "text/plain")
@@ -2437,14 +2531,16 @@ def main():
                 ss = snapshots()
                 if not done:  # resume where the last run left off (marker in the docs table): a restart must not re-walk every run
                     mark = (store.doc_get("state/ingest_backfill", {}) or {}).get("sid") or ""
+                    seed = not corr_llm.links_recorded()  # first start with the 24 h link counts: record every kept snapshot
                     for sn in ss:
-                        if sn["id"] <= mark and sn is not ss[-1]:
+                        if sn["id"] <= mark and sn is not ss[-1] and not seed:
                             continue
-                        correlation(sn["id"])
-                        store.doc_put("state/ingest_backfill", {"sid": sn["id"]})
+                        corr_llm.record_links(correlation(sn["id"]))
+                        if sn["id"] > mark or sn is ss[-1]:
+                            store.doc_put("state/ingest_backfill", {"sid": sn["id"]})
                     done = True
                 elif ss:
-                    correlation(ss[-1]["id"])
+                    corr_llm.record_links(correlation(ss[-1]["id"]))  # Review limits: candidate links per type pair, last 24 h
                     store.doc_put("state/ingest_backfill", {"sid": ss[-1]["id"]})
             except Exception as e:  # noqa: BLE001
                 print(f"eventstore ingest: {e}", file=sys.stderr)

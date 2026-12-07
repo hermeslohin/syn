@@ -200,7 +200,7 @@ class StreamSettle(unittest.TestCase):
         self.assertAlmostEqual(p["settles"], newest + 600 + corr_llm.STREAM_LAG_S, delta=1)
         self._bm("stream", now - 60)  # the stream tick past newest + window
         self.assertEqual(corr_llm.event_pass(base, now=now), 1)
-        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(len(self.calls), 2)  # the group review plus the other event's own review (LLM-14)
 
     def test_mixed_group_waits_for_the_watcher(self):
         """A group with an event the stream does not check (e.g. a new device) still waits for the watcher's pull.

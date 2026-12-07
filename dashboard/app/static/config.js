@@ -153,6 +153,7 @@
       <label style="margin-left:8px"><input type="checkbox" class="cfg-clr"> remove the saved key (fall back to ${esc(I.key_fallback)})</label>`
     : `Not set here, so the pipeline uses <span class="mono">${esc(I.key_fallback)}</span>${I.key_fallback_present === false ? " (missing)" : ""}. Keys are write-only: they are stored on the server (0600) and never shown again.`;
   const who = (I) => I.updated_by ? `Last saved by ${esc(I.updated_by)} ${esc(ft(I.updated_at))}.` : "Never saved here (all defaults).";
+  const fn0 = (n) => Number(n || 0).toLocaleString();
   function intCard(sec, title, intro, inner, I) {
     const c = card(title, `<div class="sub" style="margin:0 0 4px">${intro}</div>${inner}
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px">
@@ -170,6 +171,8 @@
       ca_pem: c.querySelector("#web-ca")?.value.trim() || "", clear_ca: !!c.querySelector("#web-ca-clr")?.checked });
     if (sec === "kubernetes") Object.assign(b, { cluster: c.dataset.cluster || v("kb-name").toLowerCase(), url: v("kubernetes-url"), enabled: !!c.querySelector("#kb-enabled")?.checked, cis: !!c.querySelector("#kb-cis")?.checked,
       ca_pem: c.querySelector("#kb-ca")?.value.trim() || "", clear_ca: !!c.querySelector("#kb-ca-clr")?.checked });
+    if (sec === "velociraptor") { b.enabled = !!c.querySelector("#vr-enabled")?.checked;
+      b.disabled = [...c.querySelectorAll("input.vr-q")].filter((x) => !x.checked).map((x) => x.dataset.name); }
     if (sec === "opencti") {
       const ck = (id) => !!c.querySelector("#" + id)?.checked;
       Object.assign(b, { enabled: ck("oc-enabled"), pull: ck("oc-pull"), sightings: ck("oc-sight"), incidents: ck("oc-inc"),
@@ -195,6 +198,12 @@
         else if (sec === "web") res.innerHTML = R.ok ? `Search works: ${R.results} result(s) for a test query.` : esc(R.error || "");
         else if (sec === "kubernetes") res.innerHTML = R.ok ? `Reached Kubernetes ${esc(R.version)} at <span class="mono">${esc(R.url)}</span>: ${esc(R.nodes)} nodes. `
           + (R.read_only ? "✅ The account is read-only (refused: list secrets, create pods, exec, nodes/proxy, delete, update)." : `<span class="sev-high">❌ The token can do more than read: ${esc((R.too_much || []).join(", "))}. Use a read-only account.</span>`) : esc(R.error || "");
+        else if (sec === "velociraptor") {  // built as text nodes: host names come from the Velociraptor server
+          res.replaceChildren();
+          if (R.ok) res.append("Reached the Velociraptor API at ", Object.assign(document.createElement("span"), { className: "mono", textContent: String(R.url || "") }),
+            `: ${fn0(R.clients)} client(s), ${fn0(R.online)} online (${(R.hosts || []).map(String).join(", ")}).`);
+          else res.textContent = String(R.error || "");
+        }
         else if (sec === "opencti") res.innerHTML = R.ok ? `Reached OpenCTI ${esc(R.version)} at <span class="mono">${esc(R.url)}</span> as ${esc(R.user)}: ${Number(R.indicators).toLocaleString()} indicators.` : esc(R.error || "");
         else res.innerHTML = R.ok ? `Reached <span class="mono">${esc(R.url)}</span>: ${R.consoles} console(s), ${R.hosts} host(s) on this account.` : esc(R.error || "");
       } catch (e) { msg.innerHTML = `<span class="sev-high">${esc(String(e))}</span>`; }
@@ -298,6 +307,39 @@
       + cb("oc-inc", O.incidents, "Incidents", "Open events the reviewer labelled suspicious become OpenCTI incidents, with their external IPs and domains attached (internal addresses stay in the description). Up to 25 new per run.")
       + `<label class="cfg-f" style="display:inline-block;margin:4px 16px 4px 22px"><span class="small"><b>Minimum severity</b></span><br><select id="oc-sev">${O.sevs.map((x) => `<option${x === O.incident_min_sev ? " selected" : ""}>${esc(x)}</option>`).join("")}</select></label>`
       + `<label class="cfg-f" style="display:inline-block;margin:4px 0"><span class="small"><b>Minimum reviewer confidence</b></span><br><input id="oc-conf" type="number" min="0.5" max="1" step="0.05" value="${esc(String(O.incident_min_conf))}" style="width:90px"></label>`, O);
+    // Velociraptor: endpoint agent API (host state for the event reviewer's look-ups)
+    const VR = D.velociraptor || { enabled: false };
+    const cv = intCard("velociraptor", "Velociraptor (host look-ups)", "Optional. With the Velociraptor API, the event reviewer's look-ups can collect the current state of the hosts an event names (running processes, open sockets with their programs, accounts, logins, services, scheduled jobs) before it plans its searches and decides. Only a fixed list of read-only artifacts can be collected, with their default parameters. Create an API client on the Velociraptor server (<span class=\"mono\">velociraptor config api_client --name syn --role investigator syn-api.yaml</span>) and paste the whole file here. Switch the look-ups on under AI pipeline configuration &gt; Event reviewer look-ups.",
+      cb("vr-enabled", VR.enabled, "Enabled")
+      + (VR.endpoint ? `<div class="small" style="margin:6px 0">API endpoint: <span class="mono">${esc(VR.endpoint)}</span></div>` : "")
+      + `<label class="cfg-f" style="display:block;margin:8px 0"><span class="small"><b>API client config (YAML)</b></span>
+         <div class="muted small">${VR.key_set ? `${esc(VR.key_hint)}. Leave blank to keep it; paste a new file to replace it. <label style="margin-left:8px"><input type="checkbox" class="cfg-clr"> remove the saved config</label>` : "Write-only: stored on the server and never shown again. It holds the API client's certificate and private key."}</div>
+         <textarea id="velociraptor-key" rows="4" spellcheck="false" autocomplete="off" placeholder="ca_certificate: |&#10;client_cert: |&#10;client_private_key: |&#10;api_connection_string: host:port" style="width:min(560px,100%);box-sizing:border-box;font-family:var(--mono,monospace)"></textarea></label>`, VR);
+    {  // per-query switches: every query the look-ups can run; unticked = never collected (event reviewer and Ask AI). Text nodes only.
+      const box = document.createElement("details"); box.open = true; box.style.margin = "8px 0";
+      const off = new Set(VR.disabled || []), arts = VR.artifacts || [];
+      const sm = box.appendChild(Object.assign(document.createElement("summary"), { className: "small" }));
+      const count = () => { const n = box.querySelectorAll("input.vr-q:checked").length; sm.textContent = `Queries Velociraptor may run: ${n} of ${arts.length} on (untick to switch one off; Save to apply)`; };
+      const OSN = { any: "Any OS", linux: "Linux", windows: "Windows", darwin: "macOS" };
+      for (const os of ["any", "linux", "windows", "darwin"]) {
+        const list = arts.filter((a) => a.os === os); if (!list.length) continue;
+        const g = box.appendChild(Object.assign(document.createElement("div"), { style: "margin:6px 0 2px" }));
+        const hdr = g.appendChild(Object.assign(document.createElement("div"), { className: "small", style: "font-weight:600;display:flex;gap:10px;align-items:center" }));
+        hdr.append(OSN[os]);
+        for (const [t, v] of [["all", true], ["none", false]]) {
+          const b = hdr.appendChild(Object.assign(document.createElement("button"), { type: "button", className: "small", textContent: t }));
+          b.onclick = () => { g.querySelectorAll("input.vr-q").forEach((x) => { x.checked = v; }); count(); };
+        }
+        for (const a of list) {
+          const lab = g.appendChild(Object.assign(document.createElement("label"), { className: "small", style: "display:block;margin:2px 0 2px 8px" }));
+          const cbx = lab.appendChild(Object.assign(document.createElement("input"), { type: "checkbox", className: "vr-q", checked: !off.has(a.name) }));
+          cbx.dataset.name = a.name; cbx.onchange = count;
+          lab.append(" ", Object.assign(document.createElement("span"), { className: "mono", textContent: a.name }), " — " + a.what + (a.params?.length ? ` (settable: ${a.params.join(", ")})` : ""));
+        }
+      }
+      count();
+      cv.querySelector(".cfg-save").parentElement.before(box);
+    }
     // Kubernetes API: one card per cluster (read-only ServiceAccount each) + one to add a cluster
     const kubeCard = (K, isNew) => {
       const c = intCard("kubernetes", isNew ? "Kubernetes API: add a cluster" : `Kubernetes API (read-only): ${esc(K.name)}`,
@@ -322,9 +364,9 @@
     };
     const kubeCards = [...((D.kubernetes || {}).clusters || []).map((K) => kubeCard(K, false)), kubeCard({ enabled: false, cis: true, url: "" }, true)];
     const cf = feedsCard(D.feeds || { items: [], kinds: {} }, O, (R, m) => paintInt(wrap, R, { sec: "feeds", m }));
-    wrap.append(ce, cu, cw, co, ...kubeCards, cf);
+    wrap.append(ce, cu, cw, co, cv, ...kubeCards, cf);
     const rerender = (R, sec, m) => { paintInt(wrap, R, { sec, m }); };
-    wire(ce, "elasticsearch", E, rerender); wire(cu, "unifi", U, rerender); wire(cw, "web", Wb, rerender); wire(co, "opencti", O, rerender); kubeCards.forEach((c) => wire(c, "kubernetes", {}, rerender));
+    wire(ce, "elasticsearch", E, rerender); wire(cu, "unifi", U, rerender); wire(cw, "web", Wb, rerender); wire(co, "opencti", O, rerender); wire(cv, "velociraptor", VR, rerender); kubeCards.forEach((c) => wire(c, "kubernetes", {}, rerender));
     if (flash) { const m = wrap.querySelector(`[data-sec="${flash.sec}"] .cfg-msg`); if (m) m.innerHTML = `<span class="badge sev-good">${esc(flash.m)}</span>`; }
   }
 

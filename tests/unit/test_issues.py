@@ -390,3 +390,36 @@ class IncrementalTrackTests(_CleanIP2MAC):
         self.assertEqual(fixlist.track(c), before)
         self.assertEqual(before["snapshots"], 2)
         self.assertTrue(any(i["occurrences"] == 2 for i in before["open"]))
+
+
+class FastTrackEquivalenceTests(unittest.TestCase):
+    """fixlist._rows_fast (Python over indexed scans) returns exactly what the reference SQL query _Q does."""
+
+    def test_fast_rows_match_reference_sql(self):
+        """Random runs (full and partial, varying sources and devices, items appearing and disappearing): every column of
+        every Fix-list row - occurrences, checks, status, fixed time, order - is the same as the reference query.
+        REQ: ISS-02, OPS-07"""
+        import random
+        import sqlite3
+        import fixlist
+        cols = ("key", "first_snap", "last_snap", "occ", "checked", "first_pos", "first_seen", "last_seen", "status", "fixed_at",
+                "severity", "category", "title", "ip", "host", "target", "fix", "evidence", "dev", "source")
+        for seed in range(25):
+            rnd = random.Random(seed)  # noqa: S311 - seeded test data, not security
+            c = fixlist.init(sqlite3.connect(":memory:", isolation_level=None))
+            srcs, devs = ["scan", "tls", "unifi", "hosts"], ["", "aa:01", "aa:02", "aa:03"]
+            keys = [(f"k{i}", rnd.choice(srcs), rnd.choice(devs)) for i in range(18)]
+            for n in range(rnd.randint(1, 40)):
+                sid = f"2026-01-{n // 24 + 1:02d}T{n % 24:02d}00Z"
+                full = rnd.random() < 0.6
+                have = set(rnd.sample(srcs, rnd.randint(1, len(srcs))))
+                cur = {k: {"key": k, "dev": d, "source": s, "severity": rnd.choice(["high", "medium"]), "title": f"t{k}{n % 3}"}
+                       for k, s, d in rnd.sample(keys, rnd.randint(0, len(keys))) if s in have}
+                present = {d for d in devs if d and rnd.random() < 0.7}
+                fixlist.put_run(c, sid, sid.replace("Z", ":00Z"), {"full": full, "srcs": have, "present": present, "cur": cur}, {})
+            cur = c.execute(fixlist._Q)
+            names = [d[0] for d in cur.description]
+            ref = [dict(zip(names, r)) for r in cur]
+            fast = fixlist._rows_fast(c)
+            c.close()
+            self.assertEqual([[r[k] for k in cols] for r in fast], [[r[k] for k in cols] for r in ref], f"seed {seed}")

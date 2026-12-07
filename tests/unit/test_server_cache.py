@@ -35,5 +35,48 @@ class CacheBound(unittest.TestCase):
         self.assertLessEqual(len(server._cache), server._CACHE_MAX)
 
 
+class AcksBodyCache(unittest.TestCase):
+    """GET /api/acks is served from one serialized + gzipped copy that is rebuilt whenever a check-off changes."""
+    def setUp(self):
+        _env.fresh_db()
+        server._ACKS_BODY.update(sig=None, raw=None, gz=None)
+
+    def test_acks_body_follows_every_change(self):
+        """Adding, re-noting and removing a check-off each change the served body; an unchanged store reuses the bytes.
+        REQ: OPS-07"""
+        import gzip
+        import json
+        import store
+        a1, _ = server.acks_body()
+        self.assertIs(server.acks_body()[0], a1)  # nothing changed: same cached object
+        store.ack_set("finding", "k1", True, "first")
+        a2, g2 = server.acks_body()
+        self.assertEqual(json.loads(a2)["finding"]["k1"]["note"], "first")
+        self.assertEqual(gzip.decompress(g2), a2)
+        store.ack_set("finding", "k1", True, "second note")  # same key, same second: the note length changes the signature
+        self.assertEqual(json.loads(server.acks_body()[0])["finding"]["k1"]["note"], "second note")
+        store.ack_set("finding", "k1", False)
+        self.assertNotIn("k1", json.loads(server.acks_body()[0]).get("finding", {}))
+        self.assertEqual(json.loads(server.acks_body()[0]), store.acks_load())
+
+
+class OpenCountCache(unittest.TestCase):
+    def test_post_drops_cached_open_count(self):
+        """The menu's open-events count is cached briefly; any state-changing POST drops it at once.
+        REQ: OPS-07"""
+        server._OPEN_COUNT.update(val={"total": 7}, at=10**12, gen=3)
+
+        class _H:  # just enough of the request handler for do_POST's bookkeeping
+            path = "/api/acks"
+            headers = {}
+            def _do_post(self):
+                pass
+            def _audit(self, *a, **k):
+                pass
+        server.H.do_POST(_H())
+        self.assertIsNone(server._OPEN_COUNT["val"])
+        self.assertGreater(server._OPEN_COUNT["gen"], 3)
+
+
 if __name__ == "__main__":
     unittest.main()

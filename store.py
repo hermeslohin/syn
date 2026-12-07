@@ -559,6 +559,14 @@ def acks_load(c=None):
     return out
 
 
+def acks_sig(c=None):
+    """Changes whenever a check-off is added, removed or rewritten (every write stamps `at`; the length sums catch two
+    edits within one second): lets the dashboard reuse its serialized copy of the ~9 MB check-off map."""
+    c = c or _dc()
+    return tuple(c.execute("SELECT COUNT(*), MAX(at), TOTAL(length(note)), TOTAL(length(label)), TOTAL(length(by_user)), "
+                           "TOTAL(length(key)) FROM acks").fetchone())
+
+
 def ack_set(typ, key, checked, note="", label="", c=None, by=""):
     """by: the dashboard user who checked it off (empty for automatic check-offs: suppress rules, auto-close)."""
     c = c or _dc()

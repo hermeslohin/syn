@@ -209,6 +209,25 @@ def _ts(v):
     return (dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)).timestamp()
 
 
+def kind_of(eid, typ, akey=""):
+    """Event kind within its type, for the event reviewer's on/off switches (AI pipeline configuration > Event review >
+    Event kinds): finding / endpoint / vulnerability kind, alert key (host alerts by their check), threat-intel direction,
+    IDS rule family (first two words, e.g. "ET SCAN"), gateway event key, admin protocol."""
+    p = str(eid).split("|")
+    if typ == "alert":
+        k = str(akey or "").split("|")
+        return (f"host-{k[1]}" if k[0] == "host" and len(k) > 1 else k[0]) or "alert"
+    if typ == "ids":
+        return " ".join(str(p[1] if len(p) > 1 else "").split()[:2]) or "ids"
+    if typ == "gw":
+        return p[2] if len(p) > 2 and p[2] else "gateway"
+    if typ == "admin":
+        return p[3] if len(p) > 3 else "admin"
+    if typ == "alarm":
+        return "alarm"
+    return p[1] if len(p) > 1 and p[1] else typ
+
+
 def gw_id(g):
     """Stable id of one UniFi gateway event (same format as gwId() in static/app.js)."""
     return f"gw|{g.get('time') or ''}|{g.get('key') or ''}|{g.get('src') or ''}|{g.get('dst') or ''}"
@@ -263,7 +282,7 @@ def build(raw, analysis, alerts, issues, admin, internal, resolve, techniques, l
 
     def add(eid, typ, label, t0, t1, ents, tech=(), link="", sev="", vuln=False, topics=(), host=None, dst=None, text=None, users=(), extra=(), hlabel="", akey="", item=None):
         ents = {(k, v) for k, v in ents if v and not (k == "ip" and str(v).endswith(".1"))}  # gateway interfaces link everything
-        ev[eid] = {"id": eid, "type": typ, "label": label[:160], "t0": t0, "t1": t1 if t1 is not None else t0, "ents": ents,
+        ev[eid] = {"id": eid, "type": typ, "kind": kind_of(eid, typ, akey), "label": label[:160], "t0": t0, "t1": t1 if t1 is not None else t0, "ents": ents,
                    "tech": set(tech), "link": link, "sev": sev, "vuln": vuln, "topics": set(topics),
                    # host_ips / dst_ips feed the artifacts of a related event; default: internal IPs are hosts, external ones destinations
                    "host": None if host is None else set(host), "dst": None if dst is None else set(dst),
@@ -316,6 +335,8 @@ def build(raw, analysis, alerts, issues, admin, internal, resolve, techniques, l
     for f in (analysis or {}).get("findings") or []:
         dev = f.get("device") or ""
         if cleared and seg_key_finding(f) in cleared:
+            continue
+        if str(f.get("kind", "")).startswith("ti-"):  # threat-intel contacts duplicate the ti|... events (same feed match, per device)
             continue
         base = ({("ip" if internal(dev) else "ext", dev)} if dev.count(".") == 3 else
                 {("ip", mac2ip[dev.lower()])} if _MAC.match(dev) and mac2ip.get(dev.lower()) else host_ents(dev))
@@ -490,7 +511,7 @@ def build(raw, analysis, alerts, issues, admin, internal, resolve, techniques, l
             if len(keep) >= TOP:
                 break
         out[eid] = keep
-    events = {eid: {**{k: x[k] for k in ("type", "label", "link", "sev", "t0", "t1")},  # ips: internal hosts involved (host notes lookup)
+    events = {eid: {**{k: x[k] for k in ("type", "kind", "label", "link", "sev", "t0", "t1")},  # ips: internal hosts involved (host notes lookup)
                     "arts": x["arts"],
                     "ips": sorted(v for k, v in x["ents"] if k == "ip")[:8],
                     "host_ips": sorted(x["host"] if x["host"] is not None else {v for k, v in x["ents"] if k == "ip"})[:8],

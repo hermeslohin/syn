@@ -7,7 +7,7 @@
   const pad = (n) => String(n).padStart(2, "0");
   const toLocal = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;  // datetime-local value
   const fmt = (d) => d.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
-  const PRESETS = [["1h", 1], ["6h", 6], ["24h", 24], ["3d", 72], ["7d", 168], ["30d", 720]];
+  const PRESETS = [["1h", 1], ["3h", 3], ["6h", 6], ["24h", 24], ["3d", 72], ["7d", 168], ["30d", 720]];
 
   let label = function (r) {
     const s = new Date(r.start), e = new Date(r.end), h = (e - s) / 36e5;

@@ -4,6 +4,7 @@ import os, sys; sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspa
 
 import json  # noqa: E402
 import threading  # noqa: E402
+import time  # noqa: E402
 import unittest  # noqa: E402
 from unittest import mock  # noqa: E402
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer  # noqa: E402
@@ -88,7 +89,7 @@ class ClefStageTest(unittest.TestCase):
         finally:
             corr_llm._ask_full, corr_llm._target, corr_llm.reopen_checked = old, oldt, oldr
         self.assertEqual(n, 1)
-        self.assertEqual(len(calls), 1)
+        self.assertEqual(len(calls), 2)  # the group's anchor, then the other event's own review (LLM-14)
         self.assertEqual(calls[0][0], ["ssh brute force on nas"])  # only the clef-related event is sent
         self.assertTrue(calls[0][1].startswith(corr_llm.with_trust(corr_llm.EVENT_SYSTEM)))
         self.assertNotIn("DECISION MODEL LABEL", calls[0][1])
@@ -99,6 +100,77 @@ class ClefStageTest(unittest.TestCase):
             self.assertEqual(c.execute("SELECT label, confidence, model FROM event_class WHERE eid='a'").fetchone(), ("benign", 0.8, "reviewer"))
             self.assertEqual(c.execute("SELECT COUNT(*) FROM clef_event").fetchone()[0], 0)
         self.assertEqual([q for q, _ in CALLS], ["related", "related"])  # the decision model only decides links
+
+    def test_event_kind_switched_off_not_reviewed(self):
+        """An event whose kind is switched off (Event review > Event kinds) keeps its links (decided as usual) but is never
+        sent to the event reviewer: not as the anchor, not as a group member, not in its own review; open ones get a reason.
+        REQ: LLM-03"""
+        corr_llm.clef_pass(BASE, [("a", r) for r in BASE["related"]["a"]])
+        calls = []
+
+        def fake(target, anchor, cands, *a, **kw):
+            calls.append((anchor["label"], [c[0]["label"] for c in cands]))
+            return ([{"id": "anchor", "label": "benign", "confidence": 0.8, "reason": "r"}], {"prompt": 1, "completion": 1}, 1.0)
+        base = {**BASE, "events": {**BASE["events"], "b": {**BASE["events"]["b"], "kind": "ET SCAN"}}}
+        old = (corr_llm._ask_full, corr_llm._target, corr_llm.reopen_checked, corr_llm.limits)
+        L = {**corr_llm.limits(), "event_kinds": {"ids:ET SCAN": "skip"}}
+        corr_llm._ask_full, corr_llm._target, corr_llm.reopen_checked = fake, (lambda model=None: {"provider": "lmstudio", "model": "reviewer"}), (lambda *a, **k: None)
+        corr_llm.limits = lambda: L
+        try:
+            corr_llm.event_pass(base, open_ids=["a", "b"])
+        finally:
+            corr_llm._ask_full, corr_llm._target, corr_llm.reopen_checked, corr_llm.limits = old
+        self.assertEqual(calls, [("failed ssh logins to nas", [])])  # a alone: b neither anchor nor candidate nor own review
+        self.assertTrue(corr_llm.verdicts({corr_llm.pair("a", "b")})[corr_llm.pair("a", "b")]["related"])  # the link stays
+        with corr_llm._db() as c:
+            self.assertIsNone(c.execute("SELECT label FROM event_class WHERE eid='b'").fetchone())
+            why = c.execute("SELECT why FROM review_pending WHERE eid='b'").fetchone()[0]
+        self.assertEqual(why, "kind off (ET SCAN)")
+
+    def test_hung_group_dropped_from_queue(self):
+        """A settled group the event reviewer has not reached STALE_S after it was ready (newer groups go first) is dropped
+        from the queue with a Not reviewed reason, and stays dropped until the group changes.
+        REQ: LLM-03"""
+        corr_llm.clef_pass(BASE, [("a", r) for r in BASE["related"]["a"]])
+        calls = []
+
+        def fake(target, anchor, cands, *a, **kw):
+            calls.append(anchor["label"])
+            return ([{"id": "anchor", "label": "benign", "confidence": 0.8, "reason": "r"}], {"prompt": 1, "completion": 1}, 1.0)
+        now = time.time()
+        with corr_llm._db() as c:
+            c.execute("DELETE FROM review_pending")
+            c.executemany("INSERT INTO review_pending (eid, settles, links, rereview, n, ts) VALUES (?,?,0,0,2,?)",
+                          [(m, 1_700_000_300, now - corr_llm.STALE_S - 60) for m in ("a", "b")])
+        old = (corr_llm._ask_full, corr_llm._target, corr_llm.reopen_checked)
+        corr_llm._ask_full, corr_llm._target, corr_llm.reopen_checked = fake, (lambda model=None: {"provider": "lmstudio", "model": "reviewer"}), (lambda *a, **k: None)
+        try:
+            corr_llm.event_pass(BASE, now=now, open_ids=["a", "b"])
+            corr_llm.event_pass(BASE, now=now + 60, open_ids=["a", "b"])  # still the same group: stays dropped
+        finally:
+            corr_llm._ask_full, corr_llm._target, corr_llm.reopen_checked = old
+        self.assertEqual(calls, [])
+        with corr_llm._db() as c:
+            why = dict(c.execute("SELECT eid, why FROM review_pending"))
+        self.assertEqual((why["a"], why["b"]), ("timed out", "timed out"))
+
+    def test_event_kinds_setting(self):
+        """event_kinds saves only switched-off kinds, validates keys and modes, and kind_skipped matches type:kind.
+        REQ: LLM-03"""
+        cfg = {}
+        with mock.patch.object(corr_llm, "_raw_config", side_effect=lambda: json.loads(json.dumps(cfg))), \
+                mock.patch.object(corr_llm, "_save_config", side_effect=lambda c: (cfg.clear(), cfg.update(c))):
+            L = corr_llm.set_limits("admin", event_kinds={"host:net-new": "skip", "finding:port-spike": "skip"})
+            self.assertEqual(L["event_kinds"], {"host:net-new": "skip", "finding:port-spike": "skip"})
+            L = corr_llm.set_limits("admin", event_kinds={"host:net-new": "review"})
+            self.assertEqual(L["event_kinds"], {"finding:port-spike": "skip"})
+            for bad in ({"Host:x": "skip"}, {"host:x": "off"}, ["host:x"], {"host:": "skip"}):
+                with self.assertRaises(ValueError):
+                    corr_llm.set_limits("admin", event_kinds=bad)
+            sk = corr_llm.kind_skipped()
+        self.assertTrue(sk("f|port-spike|10.0.0.5|x", {"type": "finding"}))
+        self.assertFalse(sk("f|new-port|10.0.0.5|x", {"type": "finding"}))
+        self.assertTrue(sk("f|port-spike|10.0.0.5|x", {"type": "finding", "kind": "port-spike"}))
 
     def test_determination_inputs_recorded(self):
         """Each determination records the events passed in: the event reviewer gets the related ones (with link

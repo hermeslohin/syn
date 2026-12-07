@@ -38,12 +38,16 @@
   window.netmonPendingReview = pendingEv;
   // rows whose event is no longer in the loaded correlation (checked off, aged out of the snapshot) still get their saved research note
   const orphanAsked = new Set(), orphanNotes = {};
-  function fetchOrphans() {
-    const ids = [...new Set([...main.querySelectorAll(".rel-btn")].map((b) => b.dataset.rel))].filter((id) => id && !S.corr.notes?.[id] && !S.corr.events?.[id] && !orphanAsked.has(id));
+  // Only the rows of open boxes are filled (and their notes fetched): a collapsed box fills in when it is opened (cards.js
+  // "cc-open"), so a page with many closed boxes does not decorate or look up thousands of rows nobody sees.
+  const openBtns = () => [...main.querySelectorAll(".rel-btn")].filter((b) => !b.closest(".card.collapsed"));
+  main.addEventListener("cc-open", () => { if (S.corr && S.corr._snap === S.snap?.id) fill(); });
+  function fetchOrphans(btns) {
+    const ids = [...new Set(btns.map((b) => b.dataset.rel))].filter((id) => id && !S.corr.notes?.[id] && !S.corr.events?.[id] && !orphanAsked.has(id));
     if (!ids.length) return;
     ids.forEach((i) => orphanAsked.add(i));
-    for (let i = 0; i < ids.length; i += 20) {
-      api("/api/notes/by-event?" + ids.slice(i, i + 20).map((x) => "e=" + encodeURIComponent(x)).join("&")).then((N) => {
+    for (let i = 0; i < ids.length; i += 40) {  // the server takes up to 40 ids per request
+      api("/api/notes/by-event?" + ids.slice(i, i + 40).map((x) => "e=" + encodeURIComponent(x)).join("&")).then((N) => {
         if (!N || !Object.keys(N).length || !S.corr) return; Object.assign(orphanNotes, N); S.corr.notes = { ...(S.corr.notes || {}), ...N }; fill(); }).catch(() => {});
     }
   }
@@ -52,8 +56,9 @@
     for (const [k, v] of Object.entries(orphanNotes)) if (!S.corr.notes?.[k] && !S.corr.events?.[k]) (S.corr.notes = S.corr.notes || {})[k] = v;
     const X = location.hash.startsWith("#/events") ? window.__oeExtra : null;  // Open events page: AI notes, classifications, your notes, times seen
     if (X) for (const m of ["notes", "classes", "unotes", "seen"]) S.corr[m] = { ...(S.corr[m] || {}), ...(X[m] || {}) };
-    fetchOrphans();
-    main.querySelectorAll(".rel-btn").forEach((b) => {
+    const btns = openBtns();
+    fetchOrphans(btns);
+    btns.forEach((b) => {
       // rows older than the loaded snapshot (Open events): the count of stored related verdicts; details load on click
       const n = (S.corr.related?.[b.dataset.rel] || []).length || (X?.related_n?.[b.dataset.rel] || 0);
       const t = n ? String(n) : "–";
@@ -334,7 +339,7 @@
         <span class="muted small">${esc(me ? me.label.slice(0, 90) : "")}</span><button type="button" class="rel-x" aria-label="Close">✕</button></div>
       <div class="note-body">${ev}${head}${when}${why}${acHtml}${pgHtml}
         ${eid ? `<div class="rel-inputs" data-inputs="${esc(eid)}"><div class="small muted">Loading the events reviewed together…</div></div>` : ""}
-        <div class="small muted">Label and reason from the event reviewer once all of this event's links were decided; it labels the whole correlated group (listed above) in one call. A person's verdict outweighs it. Verify before acting.</div></div>`;
+        <div class="small muted">Label and reason from the event reviewer once all of this event's links were decided; each event in the correlated group (listed above) gets its own verdict, with the rest of the group as context. A person's verdict outweighs it. Verify before acting.</div></div>`;
   }
   function place(btn, w0) {
     const r = btn.getBoundingClientRect(), w = Math.min(w0, innerWidth - 16);

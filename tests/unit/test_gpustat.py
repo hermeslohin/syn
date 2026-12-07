@@ -39,6 +39,34 @@ class GpuStat(unittest.TestCase):
         self.assertAlmostEqual(v["avg"]["reviewer"], 7.0)
         self.assertTrue(v["points"])
 
+    def test_classify_by_served_model(self):
+        """Model servers are attributed by served model name: the configured / esquery planner, correlation = decision model,
+        other vLLM / SGLang servers = event reviewer, anything else = other. REQ: LLM-05"""
+        C = gpustat.classify
+        self.assertEqual(C("vllm serve /m/x --served-model-name syn-esquery-12b --port 8000"), ("planner", "syn-esquery-12b"))
+        self.assertEqual(C("vllm serve /m/x --served-model-name my-planner", planner="my-planner"), ("planner", "my-planner"))
+        self.assertEqual(C("vllm serve /m --served-model-name syn-correlation-flash"), ("decision", "syn-correlation-flash"))
+        self.assertEqual(C("python -m sglang.launch_server --model-path /m/clef"), ("decision", ""))
+        self.assertEqual(C("vllm serve Qwen/Q --served-model-name qwen4-35b-a3b"), ("reviewer", "qwen4-35b-a3b"))
+        self.assertEqual(C("/usr/bin/Xorg :0"), ("other", ""))
+
+    def test_planner_part_and_models(self):
+        """The planner is its own part (row, series, week average) and the served names come back per part. REQ: LLM-05"""
+        now = int(time.time()) // 60 * 60 - 120
+        m = gpustat.Minute(now)
+        m.add_proc("a", 1, "planner", 12, 500)
+        m.add_proc("a", 2, "reviewer", 4, 2000)
+        row = m.row()
+        self.assertEqual((row[3], row[9], row[10]), (4.0, 12.0, 500.0))
+        gpustat._names.clear()
+        gpustat._names.update({"planner": "syn-esquery-12b", "decision": "syn-correlation-flash"})
+        gpustat._write([row, (now - 60, 1, 0.0, 2.0, 0.0, None, None, None, None)])  # an old-shape row: no planner value
+        v = gpustat.series(7, 30)
+        self.assertAlmostEqual(v["avg"]["planner"], 6.0)
+        self.assertEqual(v["models"], {"planner": ["syn-esquery-12b"], "decision": ["syn-correlation-flash"]})
+        self.assertTrue(v["planner_since"])
+        self.assertTrue(any(p["planner"] > 0 for p in v["points"]))
+
 
 if __name__ == "__main__":
     unittest.main()

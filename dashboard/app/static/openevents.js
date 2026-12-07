@@ -101,6 +101,17 @@
     for (const a of rel.flatMap((r) => r.llm_artifacts || []).filter((a) => !w || (a.at != null && a.at >= w[0] && a.at < w[1]))) { if (a.kind === "ip" && /^\d+\.\d+\.\d+\.\d+$/.test(a.value)) ips.push(a.value); else if (a.kind === "port" && +a.value > 0) ports.push(+a.value); }
     return { ips: [...new Set(ips)], ports };
   }
+  // Velociraptor collections run while reviewing these event ids (win = one firing's span): a dropdown under the Elasticsearch
+  // queries, one line per host collection with what it found (shown only when there were any)
+  function vrBlock(d, eids, win) {
+    const V = eids.flatMap((e) => (d.vr || {})[e] || []).filter((q) => !win || (q.ts != null && q.ts >= win[0] && q.ts < win[1])).sort((a, b) => (b.ts || 0) - (a.ts || 0));
+    if (!V.length) return "";
+    return `<details class="oe-det oe-sub"><summary>${V.length} Velociraptor ${V.length === 1 ? "query" : "queries"} used</summary>
+      <div class="small muted">Host state Syn collected through the Velociraptor agent before the event reviewer decided, newest first.</div>
+      <ul class="small" style="margin:2px 0 0 1.2em;padding:0">${V.map((q) => `<li><b>${esc(q.host || "?")}</b> · ${esc((q.artifacts || []).join(", "))} · ${esc(when(q.ts * 1000))}${q.rows != null ? ` · ${fn(q.rows)} rows` : ""}${q.seconds != null ? ` · ${(+q.seconds).toFixed(1)}s` : ""}${q.cached ? ` <span class="muted">(cached)</span>` : ""}
+        ${q.why ? `<div>${q.model ? `<span class="q-by" title="Model that chose this collection and wrote its Why">✍️ planned by ${esc(q.model)}</span> ` : ""}<i>Why:</i> ${esc(q.why)}</div>` : ""}
+        <div class="q-found"${q.error ? ' style="color:var(--bad)"' : ""}><b>Findings:</b> ${esc(q.found || "")}${q.found_by ? ` <span class="q-by" title="Model that read the collected rows and wrote this summary">· summarized by ${esc(q.found_by)}</span>` : ""}</div></li>`).join("")}</ul></details>`;
+  }
   // related events, artifacts and Elasticsearch queries for a set of event ids (one firing, or every variant for the window header)
   // win = [lo, hi) epoch seconds: only what the reviewer found in that span (one firing); omitted = everything (cumulative)
   function relBlock(d, eids, openRel, win, noQ) {  // noQ: leave out the queries row (a variant lists its own)
@@ -127,7 +138,7 @@
         ${r.llm_reason ? `<span class="rel-why small">${esc(r.llm_reason)}</span>` : ""}</div>`; }).join("") : `<div class="small muted">${win ? "None linked during this firing." : "None yet - the event reviewer adds them as it links events."}</div>`;
     return `<details class="oe-det oe-sub"${openRel ? " open" : ""}><summary>${rel.length} related event${rel.length === 1 ? "" : "s"}</summary>${rel.length ? `<div class="rel-story">${relHtml}</div>` : relHtml}</details>
       <details class="oe-det oe-sub"><summary>${arts.length} artifact${arts.length === 1 ? "" : "s"}</summary>${arts.length && U.artifactsHtml ? U.artifactsHtml(arts, "Click 📝 on an artifact to add a note") : `<div class="small muted">None yet.</div>`}</details>
-      ${noQ ? "" : `<details class="oe-det oe-sub"><summary>${qs.length} Elasticsearch ${qs.length === 1 ? "query" : "queries"} used</summary>${qs.length && U.artifactsHtml ? U.artifactsHtml(qs, "Click a query to open it in Kibana") : `<div class="small muted">None yet.</div>`}</details>`}
+      ${noQ ? "" : `<details class="oe-det oe-sub"><summary>${qs.length} Elasticsearch ${qs.length === 1 ? "query" : "queries"} used</summary>${qs.length && U.artifactsHtml ? U.artifactsHtml(qs, "Click a query to open it in Kibana") : `<div class="small muted">None yet.</div>`}</details>${vrBlock(d, eids, win)}`}
       ${webs.length && U.artifactsHtml ? `<details class="oe-det oe-sub"><summary>${webs.length} web ${webs.length === 1 ? "source" : "sources"} used</summary>${U.artifactsHtml(webs, "Pages the event reviewer relied on")}</details>` : ""}`;
   }
   // the events passed in to the AI determinations (event reviewer label; older decision-model labels) made during win (one firing), or the
@@ -243,6 +254,7 @@
         ${arts.length && U.artifactsHtml ? U.artifactsHtml(arts, "Click a query to open it in Kibana") : ""}
         <ul class="small" style="margin:2px 0 0 1.2em;padding:0">${es.map((q) => `<li>${esc(when(q.ts * 1000))} · ${q.total != null ? fn(q.total) + " hits" : "?"}${q.seconds != null ? ` · ${(+q.seconds).toFixed(1)}s` : ""} · ${esc(q.source || "")} ${q.own ? "" : `<span class="muted">· while reviewing ${esc(String(q.anchor).slice(0, 80))}</span>`}${q.error ? ` <span style="color:var(--bad)">failed: ${esc(q.error)}</span>` : ""}${q.why ? `<div>${q.writer === "syn" ? `<span class="q-by q-std" title="Standard look-up: search and Why written by Syn's code, not a model">🔧 Syn standard look-up</span> ` : q.writer ? `<span class="q-by" title="Model that chose this search and wrote its Why">✍️ planned by ${esc(q.writer)}</span> ` : ""}<i>Why:</i> ${esc(q.why)}</div>` : ""}${!q.art && q.text ? `<code>${esc(q.text)}</code>` : ""}</li>`).join("")}</ul>`
         : `<div class="small muted">None.</div>`}</details>`;
+    h += vrBlock(v, [e]);
     h += relBlock(v, [e], false, null, true) + inputsBlock(v, [e]);
     h += `<div style="margin-top:6px"><button type="button" class="btn small oe-vonly" data-v="${esc(e)}">Show only its firings</button></div>`;
     return h;

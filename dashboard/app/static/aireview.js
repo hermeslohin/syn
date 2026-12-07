@@ -15,7 +15,7 @@
   // review job (review.py): settings + run state from review_cfg / review_job.json, run log + coverage from enrich.py
   const until = (ts) => { if (!ts) return "—"; const s = ts - Date.now() / 1000; return s < 0 ? "due now" : s < 5400 ? `in ${Math.round(s / 60)} min` : `in ${(s / 3600).toFixed(1)} h`; };
   const dur = (s) => (s == null ? "" : s < 90 ? `${s} s` : `${Math.round(s / 60)} min`);
-  const clock = (ts) => (ts ? new Date(ts * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "");
+  const clock = (ts) => (ts ? _FT.format(new Date(ts * 1000)) : "");  // app.js shared formatter (same format)
   // "every 4 h" from the job's interval in minutes
   const every = (_, mins) => { const n = mins;
     return !n ? "scheduled" : n === 720 ? "twice a day" : n === 1440 ? "daily" : n % 60 ? `every ${n} min` : `every ${n / 60} h`; };
@@ -130,24 +130,29 @@
 
   // Monitoring > Models: "GPU use: local models" - stacked line of how busy the Spark's GPU was per local model over the week
   // (GET /api/aireview/gpu, host sampler gpustat.py: nvidia-smi per-process SM busy %, averaged per 30 min).
-  const GPU_COL = { decision: "#7fa8d9", reviewer: "#bc8cff", other: "#a3a3a6" };
+  const GPU_COL = { decision: "#7fa8d9", reviewer: "#bc8cff", planner: "#6cc287", other: "#a3a3a6" };
   const gpuUrl = () => `/api/aireview/gpu?days=7&step=30&tz=${-new Date().getTimezoneOffset()}`;
   function gpuCard(R) {
     const c = card("GPU use: local models (this week)", ""); c.id = "ai-gpu";
-    const P = R.points || [], A = R.avg || {};
+    const P = R.points || [], A = R.avg || {}, M = R.models || {};
     const pc = (v) => (v == null ? "—" : (v < 10 ? v.toFixed(1) : Math.round(v)) + "%");
-    const d = A.decision || 0, r = A.reviewer || 0, o = A.other || 0;
-    const more = d === r ? "" : !r ? "only the decision model used the GPU" : !d ? "only the event reviewer used the GPU"
-      : d > r ? `the decision model used ${(d / r).toFixed(1)}x the event reviewer's share` : `the event reviewer used ${(r / d).toFixed(1)}x the decision model's share`;
+    const nm = (k) => (M[k] || []).slice(-1)[0];  // served model name seen this week (newest)
+    const PARTS = [["decision", "Decision model"], ["reviewer", "Event reviewer"], ["planner", "Elasticsearch planner"], ["other", "Other GPU work"]];
+    const lab = (k, t) => (nm(k) ? `${t} (${nm(k)})` : t);
+    const d = A.decision || 0, r = A.reviewer || 0, pl = A.planner || 0, o = A.other || 0;
     const kp = c.appendChild(Object.assign(document.createElement("div"), { className: "kpis" }));  // built as text nodes: no HTML sink
-    for (const [l, v] of [["Decision model (clef)", pc(A.decision)], ["Event reviewer (gemma)", pc(A.reviewer)], ["Spark GPU busy, both + other", pc(d + r + o)],
+    for (const [l, v, t] of [["Decision model", pc(A.decision), nm("decision")], ["Event reviewer", pc(A.reviewer), nm("reviewer")],
+      ["Elasticsearch planner", pc(A.planner), nm("planner")], ["Spark GPU busy, all models + other", pc(d + r + pl + o)],
       ["Avg GPU power", A.power == null ? "—" : Math.round(A.power) + " W"]]) {
-      const k = kp.appendChild(Object.assign(document.createElement("div"), { className: "kpi" }));
+      const k = kp.appendChild(Object.assign(document.createElement("div"), { className: "kpi", title: t || "" }));
       k.appendChild(Object.assign(document.createElement("div"), { className: "v", textContent: v }));
       k.appendChild(Object.assign(document.createElement("div"), { className: "l", textContent: l }));
     }
+    const top = PARTS.slice(0, 3).map(([k, t]) => [t.toLowerCase(), A[k] || 0]).sort((a, b) => b[1] - a[1]);
+    const since = P.length ? new Date(Math.max(P[0].t, Date.now() / 1000 - 7 * 86400) * 1000).toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
     c.appendChild(Object.assign(document.createElement("div"), { className: "small muted", style: "margin-top:4px",
-      textContent: P.length ? `Average share of the GPU's compute since ${new Date(Math.max(P[0].t, Date.now() / 1000 - 7 * 86400) * 1000).toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}` + (more ? `: ${more}.` : ".") : "" }));
+      textContent: P.length ? `Average share of the GPU's compute since ${since}` + (top[0][1] ? `: the ${top[0][0]} used the most.` : ".") +
+        (R.planner_since ? ` Each model is measured on its own since ${new Date(R.planner_since * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}; before that the Elasticsearch planner, and the decision model once it moved to vLLM, were counted under the event reviewer.` : "") : "" }));
     const box = c.appendChild(Object.assign(document.createElement("div"), { className: "chart ai-tt" }));
     if (!P.length) { box.innerHTML = `<div class="empty">No GPU samples yet: the scheduler's gpu job (gpustat.py) writes one row a minute.</div>`; return c; }
     // the x axis always spans the whole week (30-min slots in the browser's zone, like the server's buckets); slots before
@@ -157,19 +162,194 @@
     for (let t = slot(now - (R.days || 7) * 86400) + stp; t <= slot(now); t += stp) T.push(t);
     const PT = T.map((t) => byT.get(t) || null);
     const lbl = T.map((t) => new Date(t * 1000).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" }));
-    const ds = [["decision", "Decision model (clef)"], ["reviewer", "Event reviewer (gemma4-26b)"], ["other", "Other GPU work"]].map(([k, l]) => ({ label: l,
-      data: PT.map((p) => (p ? p[k] : null)), borderColor: GPU_COL[k], backgroundColor: GPU_COL[k] + "66", fill: true, stack: "g",
+    const ds = PARTS.map(([k, l]) => ({ label: k === "other" ? l : lab(k, l),
+      data: PT.map((p) => (p ? p[k] || 0 : null)), borderColor: GPU_COL[k], backgroundColor: GPU_COL[k] + "66", fill: true, stack: "g",
       pointRadius: (ctx) => { const i = ctx.dataIndex; return PT[i] && !PT[i - 1] && !PT[i + 1] ? 2 : 0; }, borderWidth: 1.5, tension: 0.25 }));
     queueChart(box.appendChild(document.createElement("canvas")), { type: "line", data: { labels: lbl, datasets: ds }, options: {
       interaction: { mode: "index", intersect: false },
       scales: { x: { ticks: { maxRotation: 0, autoSkip: true, maxTicksLimit: 7, callback(v) { return String(this.getLabelForValue(v)).split(",")[0].replace(/:00/, ""); } } },
         y: { stacked: true, beginAtZero: true, suggestedMax: 5, title: { display: true, text: "% of the Spark GPU busy (30-min average)" }, ticks: { callback: (v) => v + "%" } } },
       plugins: { tooltip: { callbacks: { label: (it) => `${it.dataset.label}: ${pc(it.parsed.y)}`,
-        footer: (it) => { const p = PT[it[0].dataIndex]; if (!p) return "not sampled"; const t = (p.decision || 0) + (p.reviewer || 0) + (p.other || 0);
+        footer: (it) => { const p = PT[it[0].dataIndex]; if (!p) return "not sampled"; const t = (p.decision || 0) + (p.reviewer || 0) + (p.planner || 0) + (p.other || 0);
+          const mem = [["decision_gb", "decision model"], ["reviewer_gb", "event reviewer"], ["planner_gb", "planner"]].filter(([k]) => p[k] != null).map(([k, l]) => `${l} ${p[k]} GB`);
           return `Total ${pc(t)} of the GPU` + (p.power != null ? ` · ${Math.round(p.power)} W` : "") +
-            (p.decision_gb != null ? `\nGPU memory: clef ${p.decision_gb} GB, gemma ${p.reviewer_gb} GB` : "") + `\n${p.minutes} min sampled`; } } } } } });
+            (mem.length ? `\nGPU memory: ${mem.join(", ")}` : "") + `\n${p.minutes} min sampled`; } } } } } });
     c.appendChild(Object.assign(document.createElement("div"), { className: "small muted", style: "margin-top:6px",
-      textContent: "Approximate: NVIDIA's per-process compute sampling (nvidia-smi pmon every 5 s) for the SGLang (decision model) and vLLM (event reviewer) processes. Memory is reserved up front by both servers, so compute busy % is the measure of use." }));
+      textContent: "Approximate: NVIDIA's per-process compute sampling (nvidia-smi pmon every 5 s), each process attributed to the model server it belongs to. Memory is reserved up front by each server, so compute busy % is the measure of use." }));
+    return c;
+  }
+
+  // Monitoring > Models: "Elasticsearch planner" - the small model that writes the event reviewer's look-ups-first searches
+  // (GET /api/aireview/esplanner, server esplanner.py): searches per hour (found / nothing / failed) with its tokens as a line,
+  // and how often the verdict used those results (quoted a value only the results had, or talked about the searches).
+  const ESP_COL = { hits: "#6cc287", empty: "#a3a3a6", errors: "#e06a5f", tok: "#bc8cff", quoted: "#7fa8d9", mentions: "#e1a948", unused: "#5a5a60" };
+  const espSpan = () => { const v = +localStorage.getItem("aiEspDays"); return [1, 2, 7, 30].includes(v) ? v : 1; };
+  const espUrl = (d) => `/api/aireview/esplanner?days=${d}&tz=${-new Date().getTimezoneOffset()}`;
+  // AI pipeline monitoring > Velociraptor (GET /api/aireview/velociraptor, server vrstats.py; REQ LLM-20): host look-ups by the
+  // event reviewer (Velociraptor planner) and Ask AI per hour / day with failures and the planner's tokens, collection time,
+  // per artifact and per host, the enrolled hosts (online or not) and the newest look-ups. Text nodes only (no HTML sinks).
+  const VR_COL = { reviewer: "#6cc287", chat: "#7fa8d9", errors: "#e06a5f", tok: "#bc8cff", secs: "#e1a948" };
+  const vrSpan = () => { const v = +localStorage.getItem("aiVrDays"); return [1, 2, 7, 30].includes(v) ? v : 1; };
+  const vrUrl = (d) => `/api/aireview/velociraptor?days=${d}&tz=${-new Date().getTimezoneOffset()}`;
+  function vrCard(R) {
+    const c = card("Velociraptor host look-ups", ""); c.id = "ai-velociraptor";
+    const el = (tag, props, ...kids) => { const e = Object.assign(document.createElement(tag), props || {}); e.append(...kids.filter((k) => k != null)); return e; };
+    const k1 = (v) => (v >= 1e4 ? (v / 1e3).toFixed(0) + " k" : fn(v || 0)), pc = (v) => (v == null ? "—" : v + "%"), sec = (v) => (v == null ? "—" : v + " s");
+    const head = c.appendChild(el("div", { className: "small muted", style: "margin-bottom:6px" }));
+    const kp = c.appendChild(el("div", { className: "kpis" }));
+    const bar = c.appendChild(el("div", { className: "small", style: "display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:6px" }));
+    const sel = document.createElement("select"); sel.setAttribute("aria-label", "Time span");
+    [[1, "Last 24 h (per hour)"], [2, "Last 48 h (per hour)"], [7, "Last 7 days"], [30, "Last 30 days"]].forEach(([v, t]) => sel.add(new Option(t, v, false, v === vrSpan())));
+    const sum = el("span", { className: "muted" }); bar.append(sel, sum);
+    const box1 = c.appendChild(el("div", { className: "chart", style: "height:250px" }));
+    const tabs = c.appendChild(el("div", { style: "display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:12px;margin-top:10px" }));
+    const tbl = (title, cols, rows) => {
+      const w = el("div", null, el("div", { className: "small", style: "font-weight:600;margin-bottom:4px", textContent: title }));
+      if (!rows.length) { w.append(el("div", { className: "small muted", textContent: "nothing yet" })); return w; }
+      const t = w.appendChild(el("table", { className: "tbl small" }));
+      t.appendChild(el("tr", null, ...cols.map(([h]) => el("th", { textContent: h }))));
+      for (const r of rows) t.appendChild(el("tr", null, ...cols.map(([, f, cls]) => { const v = f(r); return v instanceof Node ? el("td", { className: cls || "" }, v) : el("td", { className: cls || "", textContent: v == null ? "" : String(v) }); })));
+      return w;
+    };
+    const when = (ts) => ts ? new Date(ts * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
+    const draw = (R) => {
+      const B = R.buckets || [], H = R.kpi?.hour || {}, Dd = R.kpi?.day || {}, P = R.kpi?.period || {}, C = R.config || {};
+      head.textContent = (C.reviewer?.enabled ? `Event reviewer: on, up to ${C.reviewer.max} hosts per event, planner ${C.planner?.model || "the event reviewer's model"}` : "Event reviewer: off")
+        + ` · Ask AI: ${C.chat?.enabled ? "on" : "off"}` + (C.reviewer?.integration === false ? " · Configuration > Integrations > Velociraptor is not enabled" : "")
+        + `. Enrolled hosts: ${(R.enrolled || []).filter((h) => h.online).length} online of ${(R.enrolled || []).length}.`;
+      kp.replaceChildren();
+      for (const [l, v, t, bad] of [
+        ["Look-ups (last hour)", fn(H.lookups || 0), `${fn(Dd.lookups || 0)} in 24 h: ${fn(Dd.reviewer || 0)} event reviewer, ${fn(Dd.chat || 0)} Ask AI`],
+        ["Reviews with host state (24 h)", pc(Dd.pct_reviews), `${fn(Dd.events || 0)} event reviews collected host state`],
+        ["Collection time", sec(Dd.avg_seconds), `average of fresh collections in 24 h; 95th percentile ${sec(Dd.p95_seconds)}`],
+        ["Failed (24 h)", fn(Dd.errors || 0), `${pc(Dd.error_pct)} of look-ups failed or were refused (offline host, timeout, bad parameter)`, Dd.errors],
+        ["From cache (24 h)", pc(Dd.cache_pct), `${fn(Dd.cached || 0)} look-ups answered from the 10-minute cache`],
+        ["Rows read (24 h)", k1(Dd.rows), `${fn(Dd.artifacts || 0)} artifacts collected from ${fn(Dd.hosts || 0)} hosts`],
+        ["Planner tokens (last hour)", k1((H.tok_prompt || 0) + (H.tok_completion || 0)), `${fn(Dd.tok_prompt || 0)} in / ${fn(Dd.tok_completion || 0)} out in 24 h · ${fn(Dd.tok_calls || 0)} planner calls`]]) {
+        const k = kp.appendChild(el("div", { className: "kpi", title: t }));
+        k.append(el("div", { className: "v" + (bad ? " sev-high" : ""), textContent: v }), el("div", { className: "l", textContent: l }));
+      }
+      { const o = box1.querySelector("canvas"); if (o) Chart.getChart(o)?.destroy(); box1.replaceChildren(); }
+      const lbl = B.map((b) => R.hourly ? b.t.slice(11) : new Date(b.t + "T12:00").toLocaleDateString([], { month: "short", day: "numeric" }));
+      const per = R.hourly ? "hour" : "day";
+      sum.textContent = `${fn(P.lookups || 0)} look-ups · ${fn(P.errors || 0)} failed · ${fn(P.rows || 0)} rows in this period`;
+      if (!(P.lookups || B.some((b) => b.calls))) box1.append(el("div", { className: "empty", textContent: "No Velociraptor look-ups in this period." }));
+      else {
+        const ds = [["reviewer", "Event reviewer"], ["chat", "Ask AI"], ["errors", "Failed"]].map(([k, l]) => ({ label: l, data: B.map((b) => b[k]), backgroundColor: VR_COL[k], borderColor: VR_COL[k], stack: "q", yAxisID: "y" }));
+        ds.push({ label: "Planner tokens (k)", type: "line", data: B.map((b) => +((b.prompt + b.completion) / 1e3).toFixed(1)), borderColor: VR_COL.tok, backgroundColor: VR_COL.tok, pointRadius: B.length > 40 ? 0 : 2, tension: 0.2, yAxisID: "y1" });
+        ds.push({ label: "Avg collection time (s)", type: "line", data: B.map((b) => b.avg_seconds), borderColor: VR_COL.secs, backgroundColor: VR_COL.secs, borderDash: [5, 4], spanGaps: true, pointRadius: B.length > 40 ? 0 : 2, tension: 0.2, yAxisID: "y1" });
+        queueChart(box1.appendChild(document.createElement("canvas")), { type: "bar", data: { labels: lbl, datasets: ds }, options: { interaction: { mode: "index", intersect: false },
+          scales: { x: { stacked: true, ticks: { maxRotation: 50, autoSkip: true } }, y: { stacked: true, beginAtZero: true, title: { display: true, text: `look-ups per ${per}` } },
+            y1: { position: "right", beginAtZero: true, grid: { drawOnChartArea: false }, title: { display: true, text: "tokens (k) · seconds" } } },
+          plugins: { tooltip: { callbacks: { footer: (it) => { const b = B[it[0].dataIndex]; return `${fn(b.rows)} rows · ${fn(b.cached)} from cache · ${fn(b.calls)} planner calls (${fn(b.prompt)} in / ${fn(b.completion)} out)`; } } } } } });
+      }
+      tabs.replaceChildren(
+        tbl("Hosts", [["Host", (h) => h.host], ["OS", (h) => h.os], ["Online", (h) => h.online ? "● yes" : "○ no", ""], ["Look-ups", (h) => fn(h.lookups), "num"], ["Last seen", (h) => when(h.last_seen)]], R.enrolled || []),
+        tbl("Artifacts (this period)", [["Artifact", (a) => a.artifact], ["Look-ups", (a) => fn(a.n), "num"], ["With params", (a) => fn(a.with_params), "num"], ["Ask AI", (a) => fn(a.chat), "num"], ["Failed", (a) => fn(a.errors), "num"]], (R.artifacts || []).slice(0, 15)),
+        tbl("Per host (this period)", [["Host", (h) => h.host], ["Look-ups", (h) => fn(h.n), "num"], ["Avg time", (h) => sec(h.avg_seconds), "num"], ["Rows", (h) => fn(h.rows), "num"], ["Failed", (h) => fn(h.errors), "num"], ["Last error", (h) => h.last_error, "small muted"]], R.hosts || []));
+      const rec = (R.recent || []).slice(0, 15);
+      const det = el("details", { style: "margin-top:10px" }, el("summary", { className: "small", textContent: `Newest look-ups (${rec.length})` + ((R.errors || []).length ? ` · last failure: ${R.errors[0].host}: ${R.errors[0].error.slice(0, 90)}` : "") }));
+      det.append(tbl("", [["When", (r) => when(r.ts)], ["By", (r) => r.src === "chat" ? "Ask AI" : "event reviewer"], ["Host", (r) => r.host], ["Collected", (r) => r.artifacts.join(", "), "small"],
+        ["Rows", (r) => fn(r.rows), "num"], ["Time", (r) => r.cached ? "cache" : sec(r.seconds), "num"], ["Why / error", (r) => r.error || r.why, "small muted"]], rec));
+      tabs.after(det);
+      c.querySelectorAll(":scope > details").forEach((d) => d !== det && d.remove());
+    };
+    sel.onchange = async () => { localStorage.setItem("aiVrDays", sel.value); sum.textContent = "loading…"; try { draw(await api(vrUrl(+sel.value))); flushCharts(); } catch (e) { sum.textContent = "error: " + e.message; } };
+    draw(R);
+    return c;
+  }
+
+  function esPlannerCard(R) {
+    const c = card("Searches, tokens and use in verdicts", ""); c.id = "ai-esplanner";
+    const pc = (v) => (v == null ? "—" : v + "%"), k1 = (v) => (v >= 1e4 ? (v / 1e3).toFixed(0) + " k" : fn(v));
+    const head = c.appendChild(Object.assign(document.createElement("div"), { className: "small muted", style: "margin-bottom:6px" }));
+    const kp = c.appendChild(Object.assign(document.createElement("div"), { className: "kpis" }));  // text nodes only: no HTML sink
+    const kpRow = (H, Dd) => {
+      kp.replaceChildren();
+      for (const [l, v, t] of [
+        ["Searches (last hour)", fn(H.queries), `${fn(Dd.queries)} in 24 h`],
+        ["Tokens in (last hour)", k1(H.prompt), `${fn(Dd.prompt)} in 24 h · ${fn(H.calls)} calls this hour`],
+        ["Tokens out (last hour)", k1(H.completion), `${fn(Dd.completion)} in 24 h`],
+        ["Found results (24 h)", pc(Dd.hit_pct), `${fn(Dd.hits)} found something, ${fn(Dd.empty)} found nothing, ${fn(Dd.errors)} failed`],
+        ["Used in verdicts (24 h)", pc(Dd.used_pct), `${fn(Dd.quoted)} verdicts quoted a value only the planner's results had, ${fn(Dd.mentions)} more talked about the searches, out of ${fn(Dd.with_searches)} reviews with planner searches`],
+        ["Searches / plan", Dd.per_plan == null ? "—" : String(Dd.per_plan), `${fn(Dd.plans)} plans in 24 h`],
+        ["Plan time", Dd.plan_seconds == null ? "—" : Dd.plan_seconds + " s", "average planner answer time, 24 h"],
+        ["Planner failed (24 h)", fn(Dd.plan_fail), "each failure: the event reviewer planned the searches itself"]]) {
+        const k = kp.appendChild(Object.assign(document.createElement("div"), { className: "kpi", title: t }));
+        k.appendChild(Object.assign(document.createElement("div"), { className: "v" + (l.startsWith("Planner failed") && Dd.plan_fail ? " sev-high" : ""), textContent: v }));
+        k.appendChild(Object.assign(document.createElement("div"), { className: "l", textContent: l }));
+      }
+    };
+    const bar = c.appendChild(Object.assign(document.createElement("div"), { className: "small", style: "display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:6px" }));
+    const sel = document.createElement("select"); sel.setAttribute("aria-label", "Time span");
+    [[1, "Last 24 h (per hour)"], [2, "Last 48 h (per hour)"], [7, "Last 7 days"], [30, "Last 30 days"]].forEach(([v, t]) => sel.add(new Option(t, v, false, v === espSpan())));
+    const sum = Object.assign(document.createElement("span"), { className: "muted" });
+    bar.append(sel, sum);
+    const box1 = c.appendChild(Object.assign(document.createElement("div"), { className: "chart", style: "height:260px" }));
+    const box2 = c.appendChild(Object.assign(document.createElement("div"), { className: "chart", style: "height:240px;margin-top:10px" }));
+    const extra = c.appendChild(Object.assign(document.createElement("div"), { className: "small muted", style: "margin-top:6px" }));
+    const draw = (R, first) => {
+      const B = R.buckets || [], H = (R.kpi || {}).hour || {}, Dd = (R.kpi || {}).day || {};
+      const cur = R.current && R.current.model;
+      head.textContent = cur ? `Planner model: ${cur}. It writes the event reviewer's Elasticsearch searches first; the reviewer then decides with the results.`
+        : "No Elasticsearch planner is set: the event reviewer plans its own searches (AI pipeline configuration > Models)." + (R.models?.length ? ` Earlier planners: ${R.models.join(", ")}.` : "");
+      kpRow(H, Dd);
+      {  // your weekly grades of the planner (/esqgrade): right-search % and same-call %, newest week that has grades
+        const G = (R.grades || []).filter((w) => w.right_search_pct != null || w.same_call_pct != null).pop();
+        for (const [l, v, t] of [["Right search (your grades)", G && G.right_search_pct != null ? G.right_search_pct + "%" : "—", G ? `week ${G.week}: ${G.up} 👍 / ${G.down} 👎 on ${G.graded} graded events` : "no grades yet: grade this week's events on the grading page"],
+          ["Same call (your grades)", G && G.same_call_pct != null ? G.same_call_pct + "%" : "—", G ? `week ${G.week}: ${G.yes} yes / ${G.no} no / ${G.unsure} not sure` : "no grades yet"]]) {
+          const a = kp.appendChild(Object.assign(document.createElement("a"), { className: "kpi", title: t, href: "/esqgrade" }));
+          a.appendChild(Object.assign(document.createElement("div"), { className: "v", textContent: v }));
+          a.appendChild(Object.assign(document.createElement("div"), { className: "l", textContent: l }));
+        }
+      }
+      for (const b of [box1, box2]) { const o = b.querySelector("canvas"); if (o) Chart.getChart(o)?.destroy(); b.replaceChildren(); }
+      const lbl = B.map((b) => R.hourly ? b.t.slice(11) : new Date(b.t + "T12:00").toLocaleDateString([], { month: "short", day: "numeric" }));
+      const per = R.hourly ? "hour" : "day";
+      const nq = B.reduce((a, b) => a + b.queries, 0), nt = B.reduce((a, b) => a + b.prompt + b.completion, 0);
+      sum.textContent = `${fn(nq)} planner searches · ${fn(nt)} tokens in this period`;
+      if (!nq && !nt) { box1.innerHTML = `<div class="empty">No planner searches in this period.</div>`; }
+      else {
+        const ds = [["hits", "Found results"], ["empty", "Found nothing"], ["errors", "Search failed"]].map(([k, l]) => ({ label: l, data: B.map((b) => b[k]),
+          backgroundColor: ESP_COL[k], borderColor: ESP_COL[k], stack: "q", yAxisID: "y" }));
+        ds.push({ label: "Planner tokens (k)", type: "line", data: B.map((b) => +((b.prompt + b.completion) / 1e3).toFixed(1)), borderColor: ESP_COL.tok, backgroundColor: ESP_COL.tok,
+          pointRadius: B.length > 40 ? 0 : 2, tension: 0.2, yAxisID: "y1" });
+        queueChart(box1.appendChild(document.createElement("canvas")), { type: "bar", data: { labels: lbl, datasets: ds }, options: { interaction: { mode: "index", intersect: false },
+          scales: { x: { stacked: true, ticks: { maxRotation: 50, autoSkip: true } },
+            y: { stacked: true, beginAtZero: true, title: { display: true, text: `planner searches per ${per}` } },
+            y1: { position: "right", beginAtZero: true, grid: { drawOnChartArea: false }, title: { display: true, text: `tokens per ${per} (thousands)` } } },
+          plugins: { tooltip: { callbacks: {
+            label: (it) => it.dataset.yAxisID === "y1" ? `Tokens: ${fn(Math.round(it.parsed.y * 1e3))}` : `${it.dataset.label}: ${fn(it.parsed.y)}`,
+            footer: (it) => { const b = B[it[0].dataIndex];
+              return `${fn(b.queries)} planner searches · ${fn(b.std)} Syn standard · ${fn(b.reviewer)} by the reviewer\n${fn(b.calls)} planner calls: ${fn(b.prompt)} in / ${fn(b.completion)} out` +
+                (b.plan_fail ? `\n${fn(b.plan_fail)} planner failures (reviewer planned)` : ""); } } } } } });
+      }
+      const nd = B.reduce((a, b) => a + b.searched, 0);
+      if (!nd) { const e0 = document.createElement("div"); e0.className = "empty";
+        e0.textContent = `No verdicts with planner searches recorded in this period yet${R.use_since ? "" : " (use in verdicts is recorded from now on)"}.`; box2.replaceChildren(e0); }
+      else {
+        const ds2 = [["quoted", "Verdict quoted the results"], ["mentions", "Verdict talked about the searches"], ["unused", "Not used"]].map(([k, l]) => ({ label: l,
+          data: B.map((b) => k === "unused" ? Math.max(0, b.searched - b.quoted - b.mentions) : b[k]), backgroundColor: ESP_COL[k], borderColor: ESP_COL[k], stack: "u", yAxisID: "y" }));
+        ds2.push({ label: "Used %", type: "line", data: B.map((b) => b.searched ? Math.round(100 * (b.quoted + b.mentions) / b.searched) : null), borderColor: "#e8e8ea", backgroundColor: "#e8e8ea",
+          borderDash: [6, 4], spanGaps: true, pointRadius: B.length > 40 ? 0 : 2, tension: 0.2, yAxisID: "y1" });
+        queueChart(box2.appendChild(document.createElement("canvas")), { type: "bar", data: { labels: lbl, datasets: ds2 }, options: { interaction: { mode: "index", intersect: false },
+          scales: { x: { stacked: true, ticks: { maxRotation: 50, autoSkip: true } },
+            y: { stacked: true, beginAtZero: true, title: { display: true, text: `verdicts with planner searches per ${per}` } },
+            y1: { position: "right", min: 0, max: 100, grid: { drawOnChartArea: false }, title: { display: true, text: "% used" }, ticks: { callback: (v) => v + "%" } } },
+          plugins: { tooltip: { callbacks: { label: (it) => it.dataset.yAxisID === "y1" ? `Used: ${it.parsed.y}%` : `${it.dataset.label}: ${fn(it.parsed.y)}` } } } } });
+      }
+      const L = Object.entries(R.labels || {}).map(([l, v]) => `${l}: ${fn(v.used)} of ${fn(v.reviews)} used`).join(" · ");
+      const So = (R.sources || []).map((s) => `${s.source} ${fn(s.n)}`).join(", ");
+      const E = (R.plan_errors || [])[0];
+      extra.textContent = [So ? `Searched (24 h): ${So}.` : "", Dd.es_seconds != null ? `Average Elasticsearch time per search: ${Dd.es_seconds} s.` : "",
+        L ? `Use by verdict (24 h): ${L}.` : "", E ? `Last planner failure ${ago(E.ts)}: ${E.error}.` : "",
+        "Used = the verdict quoted a value (IP, domain, path, hash, top value or count) that was in the planner's results but not in the reviewer's prompt, or talked about the searches / logs (this also covers searches that found nothing). A heuristic, recorded" +
+        (R.use_since ? ` since ${new Date(R.use_since * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}.` : " from now on.")].filter(Boolean).join(" ");
+      if (!first) flushCharts();
+    };
+    sel.onchange = async () => { localStorage.setItem("aiEspDays", sel.value); sum.textContent = "loading…";
+      try { draw(await api(espUrl(sel.value))); } catch (e) { sum.textContent = "error: " + (e.message || e); } };
+    draw(R, true);
     return c;
   }
 
@@ -313,14 +493,12 @@
   function modelSelect(M, cur, placeholder) {
     const sel = document.createElement("select"); sel.className = "llm-sel";
     if (placeholder) sel.add(new Option(placeholder, ""));
-    if (placeholder && placeholder.includes("writes it")) sel.add(new Option("Claude app on this machine (no API key)", optKey("claude-app", "Claude")));
     const groups = [["lmstudio", (M.local || []).map((m) => [m.id, m.id + (m.loaded ? " (loaded)" : "")])], ...(M.custom || []).map((g) => [g.provider, g.models.map((m) => [m.id, m.id])])];
     for (const [prov, items] of groups) {
       if (!items.length) continue;
       items.forEach(([id, label]) => sel.add(new Option(`${label} · ${PROV[prov] || prov}`, optKey(prov, id))));
     }
-    if (cur && cur.model && cur.provider !== "claude-app") { const k = optKey(cur.provider, cur.model); if (![...sel.options].some((o) => o.value === k)) sel.add(new Option(`${cur.model} (current, unavailable)`, k)); sel.value = k; }
-    if (cur && cur.provider === "claude-app") sel.value = optKey("claude-app", "Claude");
+    if (cur && cur.model) { const k = optKey(cur.provider, cur.model); if (![...sel.options].some((o) => o.value === k)) sel.add(new Option(`${cur.model} (current, unavailable)`, k)); sel.value = k; }
     return sel;
   }
   function modelsCard(D) {
@@ -332,38 +510,41 @@
     note.textContent = D.admin ? "Event reviewer: decides every proposed link, continuously, and is also used by the review job (copies matching earlier notes onto new events). Cloud models are billed per call; local models are free but need the local model server. Event research: used only when a person clicks Send to research - never on a schedule. It needs a reasoning-capable model (several tool calls per event); give it some extra reasoning tokens on its AI providers row, or pick a local reasoning model on the local model server. Chat: the Ask AI assistant, works on any model. Add cloud models in the AI providers box. Whether each model is up: AI pipeline monitoring > Models."
       : "Only an admin can change models.";
     const rows = [["correlation", "Event reviewer · review job", D.config?.correlation || {}], ["research", "Event research (Send to research only) · needs reasoning", D.research && !D.research.error ? D.research : {}],
-      ["chat", "Chat (Ask AI)", D.chat || {}], ["es_planner", "Elasticsearch planner · plans the reviewer's searches", D.config?.es_planner || {}], ["es_writer", "Search writer · turns your plain-English request into a search (planning review page)", D.config?.es_writer || {}]];
+      ["chat", "Chat (Ask AI)", D.chat || {}], ["es_planner", "Elasticsearch planner · plans the reviewer's searches", D.config?.es_planner || {}],
+      ["vr_planner", "Velociraptor planner · picks the host look-ups", D.config?.vr_planner || {}]];
     loadModels().then((M) => {
       if (!(M.custom || []).length && !(M.local || []).length) note.textContent = "No models available yet: add an AI provider below, or start the local model server (NETMON_LLM_URL). " + note.textContent;
       const reasoningTokens = (provider) => (provider === "lmstudio" ? null : ((M.custom || []).find((g) => g.provider === provider) || {}).reasoning_tokens ?? null);
       for (const [sec, label, cur] of rows) {
         const r = body.appendChild(document.createElement("div")); r.className = "llm-row";
         r.appendChild(Object.assign(document.createElement("span"), { className: "k", textContent: label }));
-        const sel = r.appendChild(modelSelect(M, cur, sec === "correlation" ? null : sec === "es_writer" ? "— none: the planner / event reviewer writes it —" : sec === "es_planner" ? "— none: the event reviewer plans its own searches —" : "— choose a model —")); sel.disabled = !D.admin;
+        const sel = r.appendChild(modelSelect(M, cur, sec === "correlation" ? null : sec === "es_planner" ? "— none: the event reviewer plans its own searches —" : sec === "vr_planner" ? "— none: the event reviewer's model picks them —" : "— choose a model —")); sel.disabled = !D.admin;
+        if (sec === "vr_planner") r.title = "The model that picks which Velociraptor artifacts (processes, sockets, logins, services...) to collect from the hosts an event names, before the Elasticsearch planner and the event reviewer run. Used only when Velociraptor host look-ups are on (Event reviewer look-ups). None = the event reviewer's model.";
         if (sec === "es_planner") r.title = "A small model trained only to plan Elasticsearch searches (e.g. syn-esquery-flash). When set and the event reviewer may search, it writes the look-ups-first searches - each with a plain-English reason shown on the event - and the reviewer then decides with the results. Web look-ups stay with the reviewer. If the planner fails, the reviewer plans as before.";
         const msg = r.appendChild(Object.assign(document.createElement("span"), { className: "small muted" }));
         const warn = sec === "research" ? r.appendChild(Object.assign(document.createElement("span"), { className: "small warn" })) : null;
         const showWarn = (provider) => { if (!warn) return; const rt = reasoningTokens(provider);
           warn.textContent = rt === 0 ? " ⚠ this provider has 0 reasoning tokens set (AI providers > edit) - research quality will suffer" : ""; };
         msg.textContent = cur.model ? `now: ${PROV[cur.provider] || cur.provider} · ${cur.model}` : sec === "research" ? (D.research?.error || "not set: Send to research is unavailable until a reasoning-capable model is chosen")
-          : sec === "chat" ? "not set: chat is off until a model is chosen" : sec === "es_writer" ? "now: none - the planner / event reviewer writes it" : sec === "es_planner" ? "now: none - the event reviewer plans its own searches" : "now: auto (first model the local server lists)";
+          : sec === "chat" ? "not set: chat is off until a model is chosen" : sec === "es_planner" ? "now: none - the event reviewer plans its own searches" : sec === "vr_planner" ? "now: none - the event reviewer's model picks them" : "now: auto (first model the local server lists)";
         if (sec === "research") showWarn(cur.provider);
         if (sec === "research" && cur.model) previewResearchCost(cur.provider, cur.model, M, cur);
         // picking a model applies it straight away (no Save button)
         sel.onchange = async () => {
-          if (!D.admin || (!sel.value && sec !== "es_planner" && sec !== "es_writer") || sel.value === optKey(cur.provider, cur.model)) return;
+          if (!D.admin || (!sel.value && sec !== "es_planner" && sec !== "vr_planner") || sel.value === optKey(cur.provider, cur.model)) return;
           if (!sel.value && !cur.model) return;
           const [provider, ...rest] = sel.value ? sel.value.split("|") : [""], model = rest.join("|");
           if (sec === "research") { previewResearchCost(provider, model, M, cur); showWarn(provider); }
           sel.disabled = true; msg.textContent = "switching…";
           try { const r2 = await apiPost("/api/llm/config", { section: sec, provider, model }); const now = r2[sec] || {};
-            cur.provider = now.provider; cur.model = now.model; msg.textContent = now.model ? `now using: ${PROV[now.provider] || now.provider} · ${now.model}` : "now: none - the event reviewer plans its own searches";
+            cur.provider = now.provider; cur.model = now.model; msg.textContent = now.model ? `now using: ${PROV[now.provider] || now.provider} · ${now.model}` : sec === "vr_planner" ? "now: none - the event reviewer's model picks them" : "now: none - the event reviewer plans its own searches";
             if (sec === "research") { previewResearchCost(now.provider, now.model, M, cur); showWarn(now.provider); } }
           catch (e) { msg.textContent = "error: " + e.message; sel.value = optKey(cur.provider, cur.model); }
           sel.disabled = !D.admin;
         };
       }
       body.appendChild(chatEsRow(D));
+      body.appendChild(chatVrRow(D));
       body.appendChild(Object.assign(document.createElement("div"), { className: "small muted",
         innerHTML: 'How many Elasticsearch and web look-ups the event reviewer may make and how many notes it is given: <a href="#/aiconfig?at=ai-p-event">Event review</a>. Event research searches and caps: <a href="#/aiconfig?at=ai-p-research">Research review</a>.' }));
     }).catch((e) => { note.textContent = "Model list unavailable: " + e.message; });
@@ -372,16 +553,19 @@
   // one card for everything that limits the event reviewer's searching: Elasticsearch + web per event, look-ups first, and what it used
   function lookupsCard(D) {
     const E = D.es_queries || {}, W = D.web_queries || {}, es = D.config?.es_queries || {}, web = D.config?.web_search || {};
+    const V = D.vr_lookups || {}, vr = D.config?.velociraptor || {};
     const used = (n, r, pct) => (r ? `${fn(n || 0)} in 24 h · ${pct ?? 0}% of reviews` : `${fn(n || 0)} in 24 h`);
     const c = card("Event reviewer look-ups", `<div class="small muted" style="margin-bottom:6px">The most searches the event reviewer may run for one event review
       (the event and its related events). Lower = faster and fewer tokens; higher = more context. Saved settings apply from the next review.</div>
       ${kpis([["Elasticsearch / event", es.enabled ? fn(es.max) : "off"], ["Web / event", web.enabled ? fn(web.max) : "off"],
+              ["Velociraptor hosts / event", vr.enabled ? fn(vr.max) : "off"],
+              ["Velociraptor used", `${fn(V.day?.lookups || 0)} in 24 h · ${V.pct_reviews_day ?? 0}% of reviews${V.day?.avg_seconds != null ? ` · ${V.day.avg_seconds} s avg` : ""}${V.day?.errors ? ` · ${fn(V.day.errors)} failed` : ""}`],
               ["Elasticsearch used", used(E.last_day, E.reviews_day, E.pct_reviews_es_day)], ["Web used", used(W.last_day, W.reviews_day, W.pct_reviews_web_day)],
               ["Reviews citing a page (24 h)", fn(W.reviews_cited_day || 0)], ...esWriterKpis(E, D)])}
       ${esWriterNote(E)}`);
     c.id = "ai-lookups";
     const body = document.createElement("div"); body.style.cssText = "display:flex;flex-direction:column;gap:8px;margin-top:8px";
-    body.append(esQueriesRow(D), webSearchRow(D), lookupPlanRow(D), webCacheRow(D));
+    body.append(esQueriesRow(D), webSearchRow(D), vrRow(D), lookupPlanRow(D), webCacheRow(D));
     c.appendChild(body);
     if (!D.admin) c.appendChild(Object.assign(document.createElement("div"), { className: "small muted", textContent: "Only an admin can change these." }));
     return c;
@@ -465,6 +649,36 @@
     return r;
   }
   // web searches by the event reviewer (Configuration > Integrations > Web search, e.g. Firecrawl): on/off + max per event review (admin)
+  // Velociraptor host look-ups before the event review: on/off + from how many hosts per event (admin)
+  function vrRow(D) {
+    const cfg = D.config?.velociraptor || { enabled: false, max: 2, limit: 5, integration: false };
+    const r = document.createElement("div"); r.className = "llm-row";
+    r.appendChild(Object.assign(document.createElement("span"), { className: "k", textContent: "Velociraptor host look-ups" }));
+    const lab = r.appendChild(document.createElement("label")); lab.className = "small";
+    const chk = lab.appendChild(Object.assign(document.createElement("input"), { type: "checkbox", checked: !!cfg.enabled }));
+    lab.append(" collect what is going on on the hosts an event names (processes, sockets, logins, services) for the planner and the reviewer");
+    const lab2 = r.appendChild(document.createElement("label")); lab2.className = "small";
+    lab2.append("max hosts per event ");
+    const num = lab2.appendChild(Object.assign(document.createElement("input"), { type: "number", min: 1, max: cfg.limit || 5, step: 1, value: cfg.max || 2 }));
+    num.style.width = "4.5em"; num.setAttribute("aria-label", "Maximum Velociraptor hosts per event");
+    const btn = r.appendChild(Object.assign(document.createElement("button"), { type: "button", textContent: "Save" })); btn.disabled = true;
+    const msg = r.appendChild(Object.assign(document.createElement("span"), { className: "small muted" }));
+    const show = (c) => (c.enabled ? `now: on · up to ${c.max} hosts per event` : "now: off") + (c.by ? ` (${c.by})` : "") +
+      (c.enabled && !c.integration ? " · ⚠ Configuration > Integrations > Velociraptor is not enabled, so nothing is collected" : "");
+    msg.textContent = D.admin ? show(cfg) : show(cfg) + " · only an admin can change this";
+    chk.disabled = num.disabled = !D.admin;
+    autoApply(btn, [chk, num]);
+    btn.onclick = async () => {
+      const mx = Math.round(+num.value), lim = cfg.limit || 5;
+      if (!(mx >= 1 && mx <= lim)) { msg.textContent = `Enter 1-${lim} hosts per event.`; return; }
+      btn.disabled = true; msg.textContent = "saving…";
+      try { const r2 = await apiPost("/api/llm/velociraptor", { enabled: chk.checked, max: mx }); Object.assign(cfg, r2.velociraptor || {}); msg.textContent = "saved · " + show(cfg) + " (from the next review)"; }
+      catch (e) { msg.textContent = "error: " + e.message; btn.disabled = false; }
+    };
+    r.title = "When on, before the Elasticsearch planner runs, the Velociraptor planner model (Models) picks read-only artifacts to collect from the hosts the event names that run the Velociraptor agent: running processes, open sockets with their programs, accounts, logins, services, scheduled jobs. The results go to the Elasticsearch planner and the event reviewer, so both know what is going on on the host. Only a fixed list of artifacts with default parameters can be collected; a host's results are reused for 10 minutes. Off: no host look-ups and no extra model call.";
+    return r;
+  }
+
   function webSearchRow(D) {
     const cfg = D.config?.web_search || { enabled: false, max: 2, limit: 10 };
     const r = document.createElement("div"); r.className = "llm-row";
@@ -553,6 +767,27 @@
       chk.disabled = !D.admin;
     });
     r.title = "When on, the Ask AI chat may run read-only Elasticsearch searches of the Security Onion logs (elasticsearch_search tool) through the host broker. Every search is written to the audit log. Independent of the event reviewer and research settings.";
+    return r;
+  }
+  // may the Ask AI chat collect Velociraptor host state (admin; default off)
+  function chatVrRow(D) {
+    const cfg = D.config?.chat_vr || { enabled: false }, integ = !!D.config?.velociraptor?.integration;
+    const r = document.createElement("div"); r.className = "llm-row";
+    r.appendChild(Object.assign(document.createElement("span"), { className: "k", textContent: "Velociraptor host look-ups · Ask AI chat" }));
+    const lab = r.appendChild(document.createElement("label")); lab.className = "small";
+    const chk = lab.appendChild(Object.assign(document.createElement("input"), { type: "checkbox", checked: !!cfg.enabled }));
+    lab.append(" Ask AI may collect host state (processes, sockets, logins, services) when answering");
+    const msg = r.appendChild(Object.assign(document.createElement("span"), { className: "small muted" }));
+    const show = (on) => (on ? "now: on" : "now: off") + (on && !integ ? " · ⚠ Configuration > Integrations > Velociraptor is not enabled" : "");
+    msg.textContent = D.admin ? show(chk.checked) : show(chk.checked) + " · only an admin can change this";
+    chk.disabled = !D.admin;
+    chk.addEventListener("change", async () => {
+      chk.disabled = true; msg.textContent = "saving…";
+      try { const r2 = await apiPost("/api/llm/chat-vr", { enabled: chk.checked }); chk.checked = r2.chat_vr.enabled; msg.textContent = "saved · " + show(chk.checked) + " (from the next chat message)"; }
+      catch (e) { msg.textContent = "error: " + e.message; chk.checked = !chk.checked; }
+      chk.disabled = !D.admin;
+    });
+    r.title = "When on, the Ask AI chat (admins and network defenders) gets two read-only tools: velociraptor_hosts (the hosts that run the agent) and velociraptor_collect (up to 3 artifacts from the fixed read-only list on one host, at most 4 look-ups per message). Every Velociraptor query is written to the audit log (velociraptor.collect, with who asked). Independent of the event reviewer's Velociraptor look-ups.";
     return r;
   }
   // Configuration > Event review: how many notes / characters the event reviewer is given
@@ -784,7 +1019,7 @@
   const TYPE_INFO = {
     alert: "Watcher alerts: the 15-minute watcher's urgent notices (new device, host notice, policy breach). The most numerous event type.",
     vuln: "Open fix-list issues: vulnerabilities and misconfigurations (code scan findings, endpoint protection off, recurring system errors). Time-less state, related to events by host.",
-    finding: "Behaviour findings from the analysis: new signatures, port spikes, threat-intel contacts and other anomalies per device.",
+    finding: "Behaviour findings from the analysis: new signatures, port spikes, newly registered domains and other anomalies per device. Threat-intel hits are the Threat intel type, not findings.",
     seg: "Segmentation: cross-zone traffic (e.g. DMZ or server zone reaching into another zone) reported as issues and findings, one per port. Very high volume.",
     seg_high: "Segmentation, high: cross-zone flows on admin / remote-control ports (SSH, RDP, SMB, WinRM, databases, Docker and Kubernetes APIs).",
     seg_medium: "Segmentation, medium: cross-zone flows on odd ports that are neither admin nor standard.",
@@ -820,7 +1055,8 @@
   const pairTip = (pr) => pr.split("-").map((t) => `<span class="mono small">${esc(t)}</span>${tip(t)}`).join(" – ");
   function limitsCard(D) {
     const Lm = D.limits || { pairs: [], top_events: [], excluded: [] };
-    const c = card(`Review limits (${fn(Lm.total || 0)} candidate links)`, `
+    const LH = Math.round(Number(Lm.links_hours)) || 24, Sn = Lm.snapshot || {};
+    const c = card(`Review limits (${fn(Lm.total || 0)} candidate links, last ${LH} h)`, `
       <div class="small muted">Links that are skipped or excluded here are never sent to the event reviewer (no model call) and leave the queue. Links that already have a verdict are kept.
         Changes apply from the next review round.</div>
       <div class="rl-class" style="margin:10px 0 4px"><label><input type="checkbox" class="rl-cls"> <b>Classify events</b></label>
@@ -841,7 +1077,8 @@
         <button type="button" class="rl-maxsave">Save</button>
         <span class="small muted">Each event is reviewed against at most this many links, best-scoring first (0 = no cap). Applies to links without a verdict; a link needs room at both of its events.</span></div>
       <h3 style="margin:10px 0 4px">Correlation Event Type Pairs</h3>
-      <div class="small muted">Each cell is the pair of its row and column type (the matrix is symmetric, so only the upper triangle is shown). Click a cell to switch it between <b>review</b> (on) and <b>skip</b> (off). The number is the candidate links.</div>
+      <div class="small muted">Each cell is the pair of its row and column type (the matrix is symmetric, so only the upper triangle is shown). Click a cell to switch it between <b>review</b> (on) and <b>skip</b> (off).</div>
+      <div class="small rl-pinfo" style="margin-top:4px"></div>
       <div class="rl-pairs" style="overflow-x:auto;margin-top:6px"></div>
       <div class="small muted rl-msg" style="margin-top:6px">${D.can_limit ? "" : "Only an admin or network defender can change these limits."}</div>`);
     c.id = "ai-limits";
@@ -865,7 +1102,21 @@
     };
     const wo = Lm.window_out || {};
     c.querySelector(".rl-wmax").textContent = fn(Lm.window_minutes || 0);
-    c.querySelector(".rl-winfo").textContent = `Now outside the window: ${fn(wo.links || 0)} candidate links.`;
+    c.querySelector(".rl-winfo").textContent = `Now outside the window: ${fn(wo.links || 0)} candidate links (newest snapshot).`;
+    {
+      const t = (s) => s ? new Date(s * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "?";
+      const part = Lm.links_since && Date.now() / 1000 - Lm.links_since < LH * 3600 - 600;
+      const snapMin = Sn.w0 && Sn.w1 ? Math.round((Sn.w1 - Sn.w0) / 60) : null;
+      c.querySelector(".rl-pinfo").innerHTML =
+        `<b>The number in each cell</b> is the distinct candidate links of that pair seen in the <b>last ${LH} hours</b>` +
+        (part ? ` (<b>counting since ${esc(t(Lm.links_since))}</b>, when recording started; it fills up to ${LH} h)` : ` (since ${esc(t(Lm.links_since))})`) + `.
+        A correlation map is built for every 5-minute snapshot; each link found in any of them is counted once, however many snapshots it was in, and drops out ${LH} h after it was last seen.
+        Links that already have a verdict are counted too. A <b>candidate link</b> is two events that share a host, IP, domain or account (one on most events does not count),
+        happened within the event window (<b>${fn(Lm.window_minutes || 0)} min</b>) of each other (open vulnerabilities have no time and always qualify), and score at least 1.5;
+        each event keeps its best 10 links, at most 4 to any one type.
+        <br>Newest snapshot${Sn.w1 ? ` (${esc(t(Sn.w0))} – ${esc(t(Sn.w1))}${snapMin != null ? `, ${fn(snapMin)} min` : ""})` : ""}: ${fn(Sn.events || 0)} events, ${fn(Sn.links || 0)} candidate links; hover a cell for its own count.
+        Switching a cell to skip affects links not yet decided, from the next review round.`;
+    }
     const dmax = c.querySelector(".rl-dmax"), dsv = c.querySelector(".rl-dsave"), di = Lm.discard || {};
     dmax.value = Lm.discard_days || 0; dmax.disabled = dsv.disabled = !D.can_limit;
     c.querySelector(".rl-dinfo").textContent = `${fn(di.total || 0)} verdicts stored` + (Lm.discard_days ? ` · ${fn(di.would || 0)} would be discarded now` : " · retention off") +
@@ -880,9 +1131,9 @@
     autoApply(mxb, [mx]);
     const pairs = c.querySelector(".rl-pairs");
     {
-      const pm = {}, pl = {}, MODES = ["review", "skip"], MC = { review: "#1f7a3a", skip: "#8a2a2a" };
+      const pm = {}, pl = {}, ps = {}, MODES = ["review", "skip"], MC = { review: "#1f7a3a", skip: "#8a2a2a" };
       const ts = new Set();
-      for (const p of Lm.pairs || []) { pm[p.pair] = p.mode; pl[p.pair] = p.links; for (const t of p.pair.split("-")) ts.add(t); }
+      for (const p of Lm.pairs || []) { pm[p.pair] = p.mode; pl[p.pair] = p.links; ps[p.pair] = p.snapshot || 0; for (const t of p.pair.split("-")) ts.add(t); }
       // every type is split by severity (ids_high ...); columns are grouped by type, then low / medium / high
       const ORDER = ["ids", "alert", "alarm", "admin", "ti", "gw", "host", "finding", "vuln", "seg"], SV = ["high", "medium", "low"];
       const SVC = { high: "#c0392b", medium: "#b8860b", low: "#4a7c59" };
@@ -891,7 +1142,7 @@
       const types = [...ts].sort((a, b) => { const [ba, sa] = parse(a), [bb, sb] = parse(b); return oi(ba) - oi(bb) || ba.localeCompare(bb) || SV.indexOf(sa) - SV.indexOf(sb); });
       const bases = [...new Set(types.map((t) => parse(t)[0]))];
       const cell = (k, x) => { if (!(k in pm)) return `<td style="text-align:center;color:#666;${x}">·</td>`;
-        return `<td style="padding:2px;${x}"><button type="button" data-pair="${esc(k)}" class="rl-cell" ${D.can_limit ? "" : "disabled"} title="${esc(k)}: ${pm[k]}" style="width:100%;min-width:5.5em;border:1px solid ${MC[pm[k]]};background:${MC[pm[k]]}33;border-radius:4px;padding:2px 6px;cursor:pointer;color:inherit"><b>${esc(pm[k])}</b><br><span class="small muted">${fn(pl[k] || 0)}</span></button></td>`; };
+        return `<td style="padding:2px;${x}"><button type="button" data-pair="${esc(k)}" class="rl-cell" ${D.can_limit ? "" : "disabled"} title="${esc(k)}: ${pm[k]} · ${fn(pl[k] || 0)} candidate links in the last ${LH} h, ${fn(ps[k] || 0)} in the newest snapshot" style="width:100%;min-width:5.5em;border:1px solid ${MC[pm[k]]};background:${MC[pm[k]]}33;border-radius:4px;padding:2px 6px;cursor:pointer;color:inherit"><b>${esc(pm[k])}</b><br><span class="small muted">${fn(pl[k] || 0)}</span></button></td>`; };
       const sevTag = (t) => { const s = parse(t)[1]; return `<span class="small" style="color:${SVC[s] || "inherit"}">${esc(s || "-")}</span>`; };
       const gstyle = (i) => (i === 0 || parse(types[i])[0] !== parse(types[i - 1])[0]) ? "border-left:2px solid #555;" : "";
       const head1 = `<tr><th></th><th></th>${bases.map((b) => `<th colspan="${types.filter((t) => parse(t)[0] === b).length}" style="text-align:center;border-left:2px solid #555;padding:2px 8px"><span class="mono small">${esc(b)}</span>${tip(b)}</th>`).join("")}</tr>`;
@@ -908,6 +1159,47 @@
         (pairs._chg = pairs._chg || {})[k] = pm[k];  // only the cells you touched are saved; the rest keep inheriting
         clearTimeout(pairs._t); pairs._t = setTimeout(() => { const c = pairs._chg; pairs._chg = {}; post({ pair_modes: c }, true); }, 250);  // saved at once (rapid clicks share one request); no page reload
       };
+    }
+    return c;
+  }
+  // ---- event kinds the event reviewer labels (review / skip), grouped by type (Event review part; settings in review_limits.event_kinds)
+  function eventKindsCard(D) {
+    const Lm = D.limits || {}, LH = Math.round(Number(Lm.links_hours)) || 24;
+    const c = card("Event kinds", `<div class="small muted">Which kinds of event the <b>event reviewer</b> labels. Every event is still recorded and correlated
+        (its links are found and decided in Correlation review, and it shows as related on other events); a kind switched to <b>skip</b> is never sent to the
+        event reviewer (no model call), is left out of its group's review, and shows <i>Not reviewed: kind off</i>. Click a kind to switch it;
+        the buttons on a type switch all of its kinds. Hover a kind for what it means. Every kind seen in the last 30 days is listed (from the stored events); the number is its events in the last 24 h, then (if more) in 30 days; hover for the newest snapshot. New kinds are reviewed until switched off.
+        Changes apply from the next review round; labels already given stay.</div>
+      <div class="rl-kinds" style="margin-top:6px"></div>
+      <div class="small muted rk-msg" style="margin-top:6px">${D.can_limit ? "" : "Only an admin or network defender can change these."}</div>`);
+    c.id = "ai-kinds";
+    const msg = c.querySelector(".rk-msg");
+    const post = async (b) => { msg.textContent = "saving…";
+      try { await apiPost("/api/llm/review-limits", b); msg.textContent = "saved"; } catch (e) { msg.textContent = "error: " + e.message; } };
+    {  // ---- event kinds the event reviewer labels (review / skip), grouped by type
+      const kw = c.querySelector(".rl-kinds"), MC = { review: "#1f7a3a", skip: "#8a2a2a" };
+      const K = Lm.kinds || [], ORDER = ["alarm", "alert", "ids", "ti", "host", "finding", "admin", "gw", "vuln", "seg"];
+      const byT = {};
+      for (const k of K) (byT[k.type] = byT[k.type] || []).push(k);
+      const types = Object.keys(byT).sort((a, b) => ((ORDER.indexOf(a) + 1) || 99) - ((ORDER.indexOf(b) + 1) || 99) || a.localeCompare(b));
+      const btn = (k) => `<button type="button" class="rl-kind" data-k="${esc(k.key)}" ${D.can_limit ? "" : "disabled"} title="${esc(k.kind)}: ${esc(k.desc || "")}&#10;&#10;${k.mode === "skip" ? "Skipped: not sent to the event reviewer" : "Reviewed"} · ${fn(k.events)} events in 24 h, ${fn(k.month || 0)} in 30 days, ${fn(k.snapshot)} in the newest snapshot"
+        style="border:1px solid ${MC[k.mode] || "#666"};background:${MC[k.mode] || "#666"}33;border-radius:4px;padding:2px 8px;margin:2px;cursor:pointer;color:inherit;text-align:left"><span class="mono small">${esc(k.kind)}</span> <b class="small">${esc(k.mode)}</b> <span class="small muted">${fn(k.events)}${k.month > k.events ? ` / ${fn(k.month)}` : ""}</span></button>`;
+      kw.innerHTML = types.length ? types.map((t) => {
+        const ks = byT[t].sort((a, b) => b.events - a.events || (b.month || 0) - (a.month || 0) || a.kind.localeCompare(b.kind));
+        const on = ks.filter((k) => k.mode === "review").length;
+        return `<div style="margin:6px 0;padding-top:4px;border-top:1px solid #444"><b class="mono small">${esc(t)}</b>${tip(t)}
+          <span class="small muted">${fn(on)} of ${fn(ks.length)} reviewed · ${fn(ks.reduce((s, k) => s + k.events, 0))} events in 24 h</span>
+          ${D.can_limit ? `<button type="button" class="rl-kall" data-t="${esc(t)}" data-m="review" style="margin-left:6px">all review</button><button type="button" class="rl-kall" data-t="${esc(t)}" data-m="skip">all skip</button>` : ""}
+          <div>${ks.map(btn).join("")}</div></div>`; }).join("") : `<div class="empty">No events recorded yet.</div>`;
+      const mode = {}; for (const k of K) mode[k.key] = k.mode;
+      const paint = (b) => { const m = mode[b.dataset.k]; b.style.borderColor = MC[m]; b.style.background = MC[m] + "33"; b.querySelector("b").textContent = m; };
+      const save = (chg) => { clearTimeout(kw._t); kw._chg = { ...(kw._chg || {}), ...chg };
+        kw._t = setTimeout(() => { const x = kw._chg; kw._chg = {}; post({ event_kinds: x }); }, 250); };
+      for (const b of kw.querySelectorAll(".rl-kind")) b.onclick = () => { const k = b.dataset.k; mode[k] = mode[k] === "skip" ? "review" : "skip"; paint(b); save({ [k]: mode[k] }); };
+      for (const b of kw.querySelectorAll(".rl-kall")) b.onclick = () => { const chg = {};
+        for (const k of byT[b.dataset.t]) { mode[k.key] = b.dataset.m; chg[k.key] = b.dataset.m; }
+        for (const x of kw.querySelectorAll(".rl-kind")) if (x.dataset.k in chg) paint(x);
+        save(chg); };
     }
     return c;
   }
@@ -1335,6 +1627,8 @@ curl -s localhost:8091/v1/systemone -H 'content-type: application/json' \
   }
 
   const PART = [["ai-p-models", "Models"], ["ai-p-correlation", "Correlation review"], ["ai-p-event", "Event review"], ["ai-p-research", "Research review"]];
+  const ESP_PART = ["ai-p-esplanner", "Elasticsearch planner"];  // monitoring-only part box
+  const VR_PART = ["ai-p-velociraptor", "Velociraptor"];  // monitoring-only part box
   const PART_SUB = {
     mon: ["The model behind each step, where it is served and whether it is up, and the time and tokens they use.", "Links between events proposed by the correlation script and the decision model's verdict on each; override them here.",
       "The event reviewer: events reviewed per day, its web look-ups, and the nightly host note consolidation.", "Events researched with Send to research: spend and tokens."],
@@ -1385,6 +1679,7 @@ curl -s localhost:8091/v1/systemone -H 'content-type: application/json' \
     el.appendChild(limitsCard(D));
     partHead(el, 2, "cfg");
     el.appendChild(reviewScheduleCard(D));
+    el.appendChild(eventKindsCard(D));
     el.appendChild(lookupsCard(D));
     el.appendChild(notesContextCard(D));
     partHead(el, 3, "cfg");
@@ -1399,9 +1694,9 @@ curl -s localhost:8091/v1/systemone -H 'content-type: application/json' \
     // now; a skeleton shows until the first one arrives, then each box fills in when its data lands (spinner until then).
     // A background refresh (route(true), S._noScroll) still swaps the page in one step: build() resolves only once all are in.
     const quiet = (pr) => (pr.catch(() => {}), pr);
-    const pCore = api("/api/aireview?rows=0&clef=0"), pClef = quiet(api("/api/aireview/clef")), pModels = quiet(api("/api/aireview/models")), pTok = quiet(api(tokUrl(tokDays()))), pGpu = quiet(api(gpuUrl()));
+    const pCore = api("/api/aireview?rows=0&clef=0"), pClef = quiet(api("/api/aireview/clef")), pModels = quiet(api("/api/aireview/models")), pTok = quiet(api(tokUrl(tokDays()))), pGpu = quiet(api(gpuUrl())), pEsp = quiet(api(espUrl(espSpan()))), pVr = quiet(api(vrUrl(vrSpan())));
     const sk = document.createElement("div");
-    sk.innerHTML = kpis(["Status", "Queue (no note yet)", "Awaiting review", "Confirmed (this snapshot)", "Rejected (this snapshot)", "Reviews / min", "Tokens / min", "Done in"].map((l) => [l, "…"])).replace('class="kpis', 'class="kpis sec-loading-kpis');
+    sk.innerHTML = kpis(["Status", "Queue (no note yet)", "Awaiting review", "Confirmed (this snapshot)", "Rejected (this snapshot)", "Event reviews / min", "Links decided / min", "Tokens / min", "Done in"].map((l) => [l, "…"])).replace('class="kpis', 'class="kpis sec-loading-kpis');
     sk.appendChild(waitBox("", "Loading status, queue and settings…"));
     el.appendChild(sk);
     let D; try { D = await pCore; } catch (e) { sk.replaceWith(Object.assign(document.createElement("pre"), { textContent: String(e) })); window.viewCoreDone?.(); return; }
@@ -1416,7 +1711,8 @@ curl -s localhost:8091/v1/systemone -H 'content-type: application/json' \
       ["Awaiting review", `<a href="#/aireview" class="rv-open">${fn(q.pending)}</a>` + (q.testing ? ` <span class="badge sev-unknown" style="font-size:11px" title="held in test mode: listed, never sent">+${fn(q.testing)} testing</span>` : ""), q.pending ? "warn" : "good"],
       ["Confirmed (this snapshot)", fn(q.confirmed), "good"],
       ["Rejected (this snapshot)", fn(q.rejected), q.rejected ? "bad" : ""],
-      ["Reviews / min", `${fn(T.rate_per_min ?? 0)}`, T.rate_per_min ? "good" : ""], ["Tokens / min", fn(T.tokens_per_min ?? 0), T.tokens_per_min ? "good" : ""], ["Tokens / sec", T.tokens_per_sec == null ? "—" : T.tokens_per_sec.toFixed(1), T.tokens_per_sec ? "good" : ""], ["Avg tokens in / event", `<span title="prompt tokens per event review, last 24 h (${fn(T.event_tokens?.day?.n || 0)} reviews). All time: ${fn(T.event_tokens?.all?.in || 0)} over ${fn(T.event_tokens?.all?.n || 0)} reviews">${T.event_tokens?.day?.n ? fn(T.event_tokens.day.in) : "—"}</span>`], ["Avg tokens out / event", `<span title="completion tokens per event review, last 24 h. All time: ${fn(T.event_tokens?.all?.out || 0)}">${T.event_tokens?.day?.n ? fn(T.event_tokens.day.out) : "—"}</span>`], ["Avg notes in / event", `<span title="notes (owner + AI: event, host, account, internet) actually in the prompt per event review (anchor + its candidates), last 24 h, after the per-event limit, de-duplication and the note character budget${T.event_tokens?.day?.notes_offered != null ? `; ${T.event_tokens.day.notes_offered} were offered before trimming` : ""}. All time: ${T.event_tokens?.all?.notes ?? "—"}. Reviews before this change counted the offered notes.">${T.event_tokens?.day?.notes != null ? T.event_tokens.day.notes : "—"}</span>`], ["Web look-ups (24 h)", D.config?.web_search?.enabled || D.web_queries?.last_day ? `<a href="#/aireview?at=ai-web" title="event reviewer web searches / page reads; ${fn(D.web_queries?.reviews_web_day || 0)} of ${fn(D.web_queries?.reviews_day || 0)} event reviews searched the web">${fn(D.web_queries?.last_day || 0)}</a>` : "off"], ["Reviews / hour", fn(T.rate_per_hour)], ["Done in", q.eta_min == null ? (q.pending ? "?" : "—") : q.eta_min < 90 ? `~${q.eta_min} min` : `~${(q.eta_min / 60).toFixed(1)} h`]]));
+      ["Event reviews / min", `<span title="Event reviewer calls per minute, last 10 min">${fn(T.event_reviews_per_min ?? 0)}</span>`, T.event_reviews_per_min ? "good" : ""],
+      ["Links decided / min", `<span title="Link verdicts (related / not related) per minute, last 5 min. 0 when no new candidate link is waiting.">${fn(T.rate_per_min ?? 0)}</span>`, T.rate_per_min ? "good" : ""], ["Tokens / min", fn(T.tokens_per_min ?? 0), T.tokens_per_min ? "good" : ""], ["Tokens / sec", T.tokens_per_sec == null ? "—" : T.tokens_per_sec.toFixed(1), T.tokens_per_sec ? "good" : ""], ["Avg tokens in / event", `<span title="prompt tokens per event review, last 24 h (${fn(T.event_tokens?.day?.n || 0)} reviews). All time: ${fn(T.event_tokens?.all?.in || 0)} over ${fn(T.event_tokens?.all?.n || 0)} reviews">${T.event_tokens?.day?.n ? fn(T.event_tokens.day.in) : "—"}</span>`], ["Avg tokens out / event", `<span title="completion tokens per event review, last 24 h. All time: ${fn(T.event_tokens?.all?.out || 0)}">${T.event_tokens?.day?.n ? fn(T.event_tokens.day.out) : "—"}</span>`], ["Avg notes in / event", `<span title="notes (owner + AI: event, host, account, internet) actually in the prompt per event review (anchor + its candidates), last 24 h, after the per-event limit, de-duplication and the note character budget${T.event_tokens?.day?.notes_offered != null ? `; ${T.event_tokens.day.notes_offered} were offered before trimming` : ""}. All time: ${T.event_tokens?.all?.notes ?? "—"}. Reviews before this change counted the offered notes.">${T.event_tokens?.day?.notes != null ? T.event_tokens.day.notes : "—"}</span>`], ["Web look-ups (24 h)", D.config?.web_search?.enabled || D.web_queries?.last_day ? `<a href="#/aireview?at=ai-web" title="event reviewer web searches / page reads; ${fn(D.web_queries?.reviews_web_day || 0)} of ${fn(D.web_queries?.reviews_day || 0)} event reviews searched the web">${fn(D.web_queries?.last_day || 0)}</a>` : "off"], ["Reviews / hour", fn(T.rate_per_hour)], ["Done in", q.eta_min == null ? (q.pending ? "?" : "—") : q.eta_min < 90 ? `~${q.eta_min} min` : `~${(q.eta_min / 60).toFixed(1)} h`]]));
 
     if (st.enabled && st.error) {  // say what the Error badge means, since when, and whether it fixes itself
       const ex = document.createElement("div"); ex.className = "card"; ex.style.cssText = "margin:8px 0;border-left:3px solid var(--bad, #e06a5f)";
@@ -1477,7 +1773,11 @@ curl -s localhost:8091/v1/systemone -H 'content-type: application/json' \
           Q.items, { sort: "score", limit: 50 }));
       } catch (e) { box.querySelector(".loading")?.remove(); box.insertAdjacentHTML("beforeend", `<pre>${esc(e)}</pre>`); }
     };
-    el.insertAdjacentHTML("beforeend", `<div class="tbltools small"><span class="muted">Jump to:</span> ${PART.map(([id, t]) => `<a href="#/aireview?at=${id}">${t}</a>`).join(" · ")}</div>`);
+    {  // jump links (text nodes only)
+      const jt = el.appendChild(Object.assign(document.createElement("div"), { className: "tbltools small" }));
+      jt.appendChild(Object.assign(document.createElement("span"), { className: "muted", textContent: "Jump to:" }));
+      [...PART.slice(0, 3), ESP_PART, VR_PART, PART[3]].forEach(([id, t], n) => { jt.append(n ? " · " : " ", Object.assign(document.createElement("a"), { href: `#/aireview?at=${encodeURIComponent(id)}`, textContent: t })); });
+    }
     const [, usage] = reviewJobCard(D.review_status || {}, D);
     partHead(el, 0, "mon");
     el.appendChild(modelStatusCard(D, pModels));
@@ -1493,6 +1793,7 @@ curl -s localhost:8091/v1/systemone -H 'content-type: application/json' \
         <span class="k">Endpoint</span><span class="mono">${esc(D.url)}</span>
         <span class="k">Settings</span><span>${D.workers} parallel · reasoning ${esc(D.reasoning)}</span>
         <span class="k">Elasticsearch</span><span>${D.config?.es_queries?.enabled ? `may search, up to ${D.config.es_queries.max} per event (<a href="#/aiconfig?at=ai-lookups">change</a>)${D.config?.lookup_plan?.enabled !== false ? " · look-ups first" + (D.config?.es_planner?.model ? ` (planned by ${esc(D.config.es_planner.model)})` : "") : ""} · ${fn(D.es_queries?.last_day || 0)} queries in 24 h${D.es_queries?.reviews_day ? ` · ${D.es_queries.pct_reviews_es_day ?? 0}% of reviews` : ""}` : `no searches · <a href="#/aiconfig?at=ai-lookups">change</a>`}</span>
+        <span class="k">Velociraptor</span><span>${D.config?.velociraptor?.enabled ? `host look-ups on, up to ${fn(D.config.velociraptor.max)} hosts per event${D.config?.vr_planner?.model ? ` (picked by ${esc(D.config.vr_planner.model)})` : ""} (<a href="#/aiconfig?at=ai-lookups">change</a>)${D.config.velociraptor.integration ? "" : ' · <span class="bad">integration not enabled</span>'} · ${fn(D.vr_lookups?.day?.lookups || 0)} look-ups in 24 h · ${D.vr_lookups?.pct_reviews_day ?? 0}% of reviews${D.vr_lookups?.day?.errors ? ` · ${fn(D.vr_lookups.day.errors)} failed` : ""}` : `event reviewer off · <a href="#/aiconfig?at=ai-lookups">change</a>`}${D.config?.chat_vr?.enabled ? ` · Ask AI: on, ${fn(D.vr_lookups?.chat_day || 0)} look-ups in 24 h` : " · Ask AI: off"}</span>
         <span class="k">Web search</span><span>${D.config?.web_search?.enabled ? `may search${D.config.web_search.provider ? ` (${esc(D.config.web_search.provider)})` : ""}, up to ${D.config.web_search.max} per event (<a href="#/aiconfig?at=ai-lookups">change</a>) · ${isAdmin() ? `<a href="#/audit?action=aireview.websearch&range=24h" title="each web look-up is an entry in the Audit log">${fn(D.web_queries?.last_day || 0)} look-ups in 24 h</a>` : `${fn(D.web_queries?.last_day || 0)} look-ups in 24 h`} · ${D.web_queries?.pct_reviews_web_day ?? 0}% of reviews` : `off · <a href="#/aiconfig?at=ai-lookups">change</a>`}</span>
         <span class="k">Event research Elasticsearch</span><span>${fn(D.es_queries?.research?.last_day || 0)} queries in 24 h · ${fn(D.es_queries?.research?.total || 0)} total</span>
         <span class="k">Activity</span><span>${st.busy ? `<b>reviewing now</b> · ${fn(st.decided_this_run)} decided${st.es_queries_this_run ? `, ${fn(st.es_queries_this_run)} searches` : ""}${st.web_queries_this_run ? `, ${fn(st.web_queries_this_run)} web look-ups` : ""} this pass` : st.last_run ? `last pass finished ${esc(ago(st.last_run))}` : "starting (first pass begins ~15 s after the dashboard starts)"}</span>
@@ -1510,6 +1811,11 @@ curl -s localhost:8091/v1/systemone -H 'content-type: application/json' \
     partHead(el, 2, "mon");
     el.appendChild(reviewVolumeCard(D));  // the review job's status box is not shown on monitoring (user request); it still runs (snapshots)
     el.appendChild(notesConsolidateCard(D));
+    // Elasticsearch planner: its own box (user request), monitoring only - between Event review and Research review
+    el.appendChild(secHead(ESP_PART[0], ESP_PART[1], "The small model that writes the event reviewer's Elasticsearch searches: searches and tokens per hour, how many found something, and how often the verdict used them."));
+    const espPh = waitBox("Searches, tokens and use in verdicts", "Loading Elasticsearch planner numbers…", "ai-esplanner"); el.appendChild(espPh);
+    el.appendChild(secHead(VR_PART[0], VR_PART[1], "Velociraptor host look-ups: how often the event reviewer (through the Velociraptor planner) and Ask AI collected host state, how long collections take, what failed, which artifacts and hosts, and the planner's tokens."));
+    const vrPh = waitBox("Velociraptor host look-ups", "Loading Velociraptor numbers…", "ai-velociraptor"); el.appendChild(vrPh);
     partHead(el, 3, "mon");
     el.appendChild(researchStatusCard(D));
     consolidate(el);
@@ -1529,7 +1835,9 @@ curl -s localhost:8091/v1/systemone -H 'content-type: application/json' \
     await Promise.allSettled([
       pClef.then((r) => { D.clef = r.clef || {}; swapIn(clefPh, clefCard(D)); }, (e) => failBox(clefPh, e)),
       pTok.then((r) => swapIn(tokPh, tokenCard(r)), (e) => failBox(tokPh, e)),
-      pGpu.then((r) => swapIn(gpuPh, gpuCard(r)), (e) => failBox(gpuPh, e))]);
+      pGpu.then((r) => swapIn(gpuPh, gpuCard(r)), (e) => failBox(gpuPh, e)),
+      pEsp.then((r) => swapIn(espPh, esPlannerCard(r)), (e) => failBox(espPh, e)),
+      pVr.then((r) => swapIn(vrPh, vrCard(r)), (e) => failBox(vrPh, e))]);
   };
   // Page entry: build inside a wrapper so a background refresh can swap the whole page in one step.
   V.aireview = async (el) => { const w = document.createElement("div"); el.appendChild(w); await build(w); };

@@ -85,8 +85,8 @@ class TestOpenEventsCoverage(unittest.TestCase):
         self.assertEqual(corr_llm.classes(["x"], pending=True)["x"]["pending"]["settles"], now - 290 + corr_llm.settle_s())
         later = now + corr_llm.settle_s() + 1
         n = corr_llm.event_pass(base, now=later, focus=focus, open_ids=open_ids)
-        self.assertEqual(n, 3)  # group x+y, linkless z, linkless n: one call each
-        self.assertEqual(len(self.calls), 3)
+        self.assertEqual(n, 3)  # group x+y, linkless z, linkless n
+        self.assertEqual(len(self.calls), 4)  # one call each, plus y's own review within its group (LLM-14)
         for e in ("x", "y", "z", "n"):
             self.assertEqual(self.badge(e), "verdict", e)
         self.assertIsNone(corr_llm.classes(["acked"], pending=True).get("acked"))  # not open: no badge needed, not reviewed

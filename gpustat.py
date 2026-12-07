@@ -6,12 +6,15 @@
                        `nvidia-smi --query-gpu` (whole-GPU busy % and power) and writes one row per minute.
   gpustat.py show      the last hour of rows
 
-Processes are attributed by their command line: SGLang = decision model (clef), vLLM = event reviewer (gemma4-26b),
-anything else (desktop, other CUDA jobs) = other. SM % per process is NVIDIA's own per-process sampling, so the parts
+Processes are attributed by the model server they belong to (the process or a parent up to 6 levels, e.g. vLLM's
+EngineCore child): the configured Elasticsearch planner model (or a served name containing "esquery") = planner, a served
+name containing "correlation" or an SGLang server = decision model, any other vLLM / SGLang model server = event
+reviewer, anything else (desktop, other CUDA jobs) = other. The served model name per part goes to table gpu_models. SM % per process is NVIDIA's own per-process sampling, so the parts
 are approximate (they can sum a little above or below the whole-GPU figure). Storage: table gpu_usage in netmon.db
 (store.tl_conn), kept KEEP_DAYS. The dashboard reads it through series().
 """
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -29,11 +32,16 @@ NVSMI = shutil.which("nvidia-smi", path="/usr/bin:/usr/local/bin:/usr/local/nvid
 DDL = """CREATE TABLE IF NOT EXISTS gpu_usage (
   ts INTEGER PRIMARY KEY, n INTEGER NOT NULL, decision REAL NOT NULL, reviewer REAL NOT NULL, other REAL NOT NULL,
   util REAL, power REAL, decision_mb REAL, reviewer_mb REAL) WITHOUT ROWID"""
-PARTS = ("decision", "reviewer", "other")
+PARTS = ("decision", "reviewer", "planner", "other")
 
 
 def init(c):
     c.execute(DDL)
+    cols = {r[1] for r in c.execute("PRAGMA table_info(gpu_usage)")}
+    for col in ("planner REAL", "planner_mb REAL"):
+        if col.split()[0] not in cols:
+            c.execute(f"ALTER TABLE gpu_usage ADD COLUMN {col}")
+    c.execute("CREATE TABLE IF NOT EXISTS gpu_models (part TEXT, model TEXT, last_seen INTEGER, PRIMARY KEY (part, model))")
     return c
 
 
@@ -42,20 +50,71 @@ def conn():
 
 
 _kind = {}
+_names = {}  # part -> served model name seen this run (written to gpu_models with each flush)
+_planner = [None, 0.0]  # configured Elasticsearch planner model name, re-read every 5 min
+
+
+def _planner_model():
+    if time.time() - _planner[1] > 300:
+        _planner[1] = time.time()
+        try:
+            _planner[0] = ((store.jload(os.path.join(os.environ.get("STATE_DIR") or os.path.join(HERE, "dashboard", "state"), "llm_config.json"), {}) or {}).get("es_planner") or {}).get("model") or None
+        except Exception:  # noqa: BLE001 - no config: name heuristics only
+            _planner[0] = None
+    return _planner[0]
+
+
+def _cmd(pid):
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            return f.read().replace(b"\0", b" ").decode(errors="replace")
+    except OSError:
+        return ""
+
+
+def _ppid(pid):
+    try:
+        with open(f"/proc/{pid}/stat") as f:
+            return int(f.read().rsplit(")", 1)[1].split()[1])
+    except (OSError, ValueError, IndexError):
+        return 0
+
+
+def classify(cmd, planner=None):
+    """Command line of a model server -> (part, served model name or "")."""
+    m = re.search(r"--served-model-name[= ]+(\S+)", cmd)
+    name = m.group(1) if m else ""
+    low = cmd.lower()
+    if not (name or "sglang" in low or "vllm" in low):
+        return "other", ""
+    if name and ((planner and name == planner) or "esquery" in name.lower()):
+        return "planner", name
+    if "correlation" in name.lower() or ("sglang" in low and not name):
+        return "decision", name
+    return "reviewer", name
 
 
 def kind_of(pid, name=""):
-    """decision / reviewer / other for a host pid (cached; pids are not reused within an hourly run in practice)."""
+    """decision / reviewer / planner / other for a host pid (cached; pids are not reused within an hourly run in practice).
+    vLLM's GPU process is an EngineCore child: walk up to the parent that carries the server's command line."""
     k = _kind.get(pid)
     if k:
         return k
-    try:
-        with open(f"/proc/{pid}/cmdline", "rb") as f:
-            cmd = f.read().replace(b"\0", b" ").decode(errors="replace").lower()
-    except OSError:
-        cmd = ""
-    cmd = cmd or str(name).lower()
-    k = "decision" if "sglang" in cmd else "reviewer" if "vllm" in cmd else "other"
+    k, served, p, first = "other", "", pid, ""
+    for _ in range(7):
+        cmd = _cmd(p)
+        first = first or cmd
+        if "--served-model-name" in cmd or " serve " in cmd or "sglang.launch_server" in cmd:
+            k, served = classify(cmd, _planner_model())
+            break
+        p = _ppid(p)
+        if p <= 1:
+            break
+    if k == "other" and not served:
+        low = (first or str(name)).lower()
+        k = "decision" if "sglang" in low else "reviewer" if "vllm" in low else "other"
+    if served:
+        _names[k] = served
     _kind[pid] = k
     return k
 
@@ -92,12 +151,16 @@ class Minute:
         avg_mb = {p: (sum(m[p] for m in mbs) / len(mbs)) if mbs else None for p in PARTS}
         return (self.ts, len(self.stamps), round(min(100.0, self.sm["decision"] / n), 2), round(min(100.0, self.sm["reviewer"] / n), 2),
                 round(min(100.0, self.sm["other"] / n), 2), round(sum(self.util) / len(self.util), 2) if self.util else None,
-                round(sum(self.power) / len(self.power), 2) if self.power else None, avg_mb["decision"], avg_mb["reviewer"])
+                round(sum(self.power) / len(self.power), 2) if self.power else None, avg_mb["decision"], avg_mb["reviewer"],
+                round(min(100.0, self.sm["planner"] / n), 2), avg_mb["planner"])
 
 
 def _write(rows):
     c = conn()
-    c.executemany("INSERT OR REPLACE INTO gpu_usage (ts, n, decision, reviewer, other, util, power, decision_mb, reviewer_mb) VALUES (?,?,?,?,?,?,?,?,?)", rows)
+    c.executemany("INSERT OR REPLACE INTO gpu_usage (ts, n, decision, reviewer, other, util, power, decision_mb, reviewer_mb, planner, planner_mb) "
+                  "VALUES (?,?,?,?,?,?,?,?,?,?,?)", [tuple(r) + (None,) * (11 - len(r)) for r in rows])
+    now = int(time.time())
+    c.executemany("INSERT OR REPLACE INTO gpu_models (part, model, last_seen) VALUES (?,?,?)", [(k, v, now) for k, v in list(_names.items())])
     c.execute("DELETE FROM gpu_usage WHERE ts < ?", (int(time.time()) - KEEP_DAYS * 86400,))
 
 
@@ -179,15 +242,22 @@ def series(days=7, step_min=15, tz_min=0, c=None):
     c = c or conn()
     since = int(time.time()) - days * 86400
     rows = c.execute("""SELECT ((ts + ?) / ?) * ? - ? AS b, COUNT(*), AVG(decision), AVG(reviewer), AVG(other), AVG(util), AVG(power),
-                        AVG(decision_mb), AVG(reviewer_mb) FROM gpu_usage WHERE ts >= ? GROUP BY b ORDER BY b""",
+                        AVG(decision_mb), AVG(reviewer_mb), AVG(COALESCE(planner, 0)), AVG(planner_mb) FROM gpu_usage WHERE ts >= ? GROUP BY b ORDER BY b""",
                      (off, step, step, off, since)).fetchall()
     pts = [{"t": r[0], "minutes": r[1], "decision": round(r[2], 2), "reviewer": round(r[3], 2), "other": round(r[4], 2),
             "util": None if r[5] is None else round(r[5], 2), "power": None if r[6] is None else round(r[6], 1),
-            "decision_gb": None if r[7] is None else round(r[7] / 1024, 1), "reviewer_gb": None if r[8] is None else round(r[8] / 1024, 1)} for r in rows]
-    tot = c.execute("SELECT COUNT(*), AVG(decision), AVG(reviewer), AVG(other), AVG(util), AVG(power), MIN(ts) FROM gpu_usage WHERE ts >= ?", (since,)).fetchone()
+            "decision_gb": None if r[7] is None else round(r[7] / 1024, 1), "reviewer_gb": None if r[8] is None else round(r[8] / 1024, 1),
+            "planner": round(r[9] or 0, 2), "planner_gb": None if r[10] is None else round(r[10] / 1024, 1)} for r in rows]
+    tot = c.execute("SELECT COUNT(*), AVG(decision), AVG(reviewer), AVG(other), AVG(util), AVG(power), MIN(ts), AVG(COALESCE(planner, 0)) FROM gpu_usage WHERE ts >= ?", (since,)).fetchone()
     first = c.execute("SELECT MIN(ts) FROM gpu_usage").fetchone()[0]
-    return {"points": pts, "step_min": step // 60, "days": days, "first": first,
-            "avg": {"minutes": tot[0], "decision": tot[1], "reviewer": tot[2], "other": tot[3], "util": tot[4], "power": tot[5]}}
+    planner_since = c.execute("SELECT MIN(ts) FROM gpu_usage WHERE planner IS NOT NULL").fetchone()[0]
+    models = {}
+    for part, model in c.execute("SELECT part, model FROM gpu_models WHERE last_seen >= ? ORDER BY last_seen", (since,)):
+        models.setdefault(part, [])
+        if model not in models[part]:
+            models[part].append(model)
+    return {"points": pts, "step_min": step // 60, "days": days, "first": first, "planner_since": planner_since, "models": models,
+            "avg": {"minutes": tot[0], "decision": tot[1], "reviewer": tot[2], "other": tot[3], "util": tot[4], "power": tot[5], "planner": tot[7]}}
 
 
 def main(argv):

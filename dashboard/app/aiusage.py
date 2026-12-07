@@ -20,9 +20,11 @@ FLUSH_S = 30
 KEEP_DAYS = 400
 # step key -> chart series; purposes of corr_llm._complete map onto these
 STEPS = {"correlation": "Correlation (decision model)", "event-review": "Event reviewer",
-         "advice": "Owner advice (event reviewer model)", "notes": "Note consolidation (event reviewer model)"}
+         "advice": "Owner advice (event reviewer model)", "notes": "Note consolidation (event reviewer model)",
+         "velociraptor": "Velociraptor planner"}
 PURPOSE_STEP = {"event-review": "event-review", "event-classify": "event-review", "correlation-review": "event-review",
-                "user-advice": "advice", "notes-consolidation": "notes"}
+                "user-advice": "advice", "notes-consolidation": "notes",
+                "velociraptor-plan": "velociraptor"}
 
 _lock = threading.Lock()
 _buf = {}

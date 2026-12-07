@@ -60,6 +60,8 @@ Features:
 
 - **Threat intel with judgement.** Indicators come from OpenCTI and the intel lists. An IP-only hit is weak on its own (weaker still on a CDN or shared host), so the hit carries the site names the device actually used and the reviewer judges the domain, not just the address. Sightings are reported back to OpenCTI.
 
+- **Looks inside the host when it can** (optional, off by default). With Velociraptor agents on your machines, a small planner model (Qwen here) picks read-only host look-ups for the hosts an event names (which program owns the connection or listening port, who logged in, services, scheduled tasks, autoruns, event logs, files with hashes and timestamps, Windows registry and DNS cache) before the Elasticsearch searches are planned, so the planner and the reviewer know what is actually running. Ask AI can do the same on request. A fixed artifact list (each query can be switched off), validated parameters, no commands, every query in the audit log, and its own monitoring section.
+
 - **Auto-close** (optional, off by default): events the AI calls expected or benign are checked off within about 10 seconds of the verdict (at 80% confidence or more by default), behind guard rails. Protected categories (admin access, threat intel, new devices, C2 signs...) always need a person, and a device with a suspicious event in the last 24 hours is held: nothing on it is auto-closed.
 
 - **Send to research** on any event asks a cloud LLM (whichever provider and model you pick on the AI pipeline pages) whether it agrees with the reviewer, enriches the event with context and researches it on the Internet with links. Nothing is researched on a schedule, to keep token cost down.

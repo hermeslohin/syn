@@ -286,6 +286,35 @@ class BuildTest(unittest.TestCase):
         self.assertTrue(res["events"]["iss|sshpw|10.0.2.20"]["t0"] is None)
         self.assertEqual(res["counts"]["vuln"], 1)
 
+    def test_threat_intel_findings_not_events(self):
+        """Threat-intel findings (ti-*) are not Finding events: the same feed match is the ti|... event.
+        Other findings (e.g. newly registered domains) still are.
+        REQ: COR-03"""
+        an = {"findings": [{"kind": "ti-domain", "device": "10.0.1.10", "detail": "looked up bad.example - listed in x (3x)", "severity": "high"},
+                           {"kind": "ti-ip-out-reputation", "device": "10.0.1.10", "detail": "1.2.3.4", "severity": "low"},
+                           {"kind": "newly-registered-domain", "device": "10.0.1.10", "detail": "new.example registered", "severity": "low"}]}
+        res = run(r=raw(threat_intel={"domain_hits": [{"name": "bad.example", "feeds": ["x"]}]}), analysis=an)
+        self.assertFalse([e for e in res["events"] if e.startswith("f|ti-")])
+        self.assertIn("f|newly-registered-domain|10.0.1.10|new.example registered", res["events"])
+        self.assertIn("ti|dom|bad.example", res["events"])
+
+    def test_event_kind(self):
+        """Every event carries its kind within its type (Event review > Event kinds).
+        REQ: COR-03"""
+        k = correlate.kind_of
+        self.assertEqual(k("alert|7", "alert", "host|syslog|web1|x"), "host-syslog")
+        self.assertEqual(k("alert|7", "alert", "newmac|aa:bb"), "newmac")
+        self.assertEqual(k("f|port-spike|10.0.0.5|d", "finding"), "port-spike")
+        self.assertEqual(k("hf|net-new|web1|/usr/bin/x", "host"), "net-new")
+        self.assertEqual(k("iss|sshpw|10.0.0.5", "vuln"), "sshpw")
+        self.assertEqual(k("ti|out|1.2.3.4", "ti"), "out")
+        self.assertEqual(k("ids|ET SCAN Potential SSH Scan", "ids"), "ET SCAN")
+        self.assertEqual(k("adm|10.0.0.1|10.0.0.2|SSH", "admin"), "SSH")
+        self.assertEqual(k("gw|2026-01-01T00:00:00Z|EVT_GW_WANTransition|a|b", "gw"), "EVT_GW_WANTransition")
+        self.assertEqual(k("alarm|abc", "alarm"), "alarm")
+        res = run(alerts=[alert(1, GEN_TS - 3600, "attack on 10.0.2.20", key="inport|10.0.2.20|22")])
+        self.assertEqual(res["events"]["alert|1"]["kind"], "inport")
+
     def test_shared_topic_and_technique_reasons(self):
         """A shared problem topic and a shared ATT&CK technique each add a reason.
         REQ: COR-03, MIT-01"""

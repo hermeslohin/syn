@@ -1,6 +1,6 @@
-"""Group reviews: members the group's "suspicious" label never looked at get their own review (own look-ups) instead of
-inheriting the label; the look-ups-first step is told the group's other kinds of events; a memo with a failed search
-is not reused (corr_llm.py)."""
+"""Group reviews: every event's verdict is about that event - the group label is copied only onto repeats of the anchor,
+every other member gets its own review with the group as context; the look-ups-first step is told the group's other
+kinds of events; a memo with a failed search is not reused (corr_llm.py)."""
 import os, sys; sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__)))); import _env  # noqa: E401,E402
 
 import json  # noqa: E402
@@ -27,14 +27,17 @@ def events():
     return E
 
 
-class Unchecked(unittest.TestCase):
-    def test_other_kind_not_in_evidence(self):
+class OwnReview(unittest.TestCase):
+    def test_only_repeats_of_the_anchor_share_its_label(self):
         """REQ: LLM-14"""
         E = events()
-        got = corr_llm.unchecked_members(ANCHOR, list(E), E, "refused connections on the kubernetes api")
-        self.assertEqual(list(got), ["f|dns-new-resolver"])
-        self.assertEqual(len(got["f|dns-new-resolver"]), 2)  # the anchor's own kind (alert|901) always inherits
-        self.assertEqual(corr_llm.unchecked_members(ANCHOR, list(E), E, f"zeek.dns resolver {RES} answered"), {})
+        E["alert|902"] = dict(E[ANCHOR], label=E[ANCHOR]["label"].replace("6 refused", "6 refused") + " x3")
+        got = corr_llm.own_review_members(ANCHOR, list(E), E)
+        members = [m for ms in got.values() for m in ms]
+        self.assertNotIn("alert|902", members)  # same event again (only a count differs): shares the anchor's label
+        self.assertIn("alert|901", members)  # same kind, different event: its own review
+        self.assertEqual(sum(1 for m in members if "dns-new-resolver" in m), 2)
+        self.assertEqual(len(got), 3)  # 901, and one review per resolver finding (their own devices differ in text)
 
     def test_plan_hint_names_other_kinds(self):
         """REQ: LLM-14"""
@@ -47,7 +50,7 @@ class Unchecked(unittest.TestCase):
 
 
 class MemberReview(unittest.TestCase):
-    def test_suspicious_group_label_not_copied_without_lookups(self):
+    def test_each_member_gets_its_own_verdict(self):
         """REQ: LLM-14"""
         E = events()
         base = {"events": E, "related": {}}
@@ -56,20 +59,24 @@ class MemberReview(unittest.TestCase):
         def ask(target, anchor, cands, notes=None, **kw):
             calls.append((anchor["label"], kw.get("plan_hint"), kw.get("system") or ""))
             lab = "suspicious" if anchor is E[ANCHOR] else "expected"
-            return [{"id": "anchor", "label": lab, "confidence": 0.7, "reason": "Why it fired: x\n\nVerdict: y"}], {}, 0
+            return [{"id": "anchor", "label": lab, "confidence": 0.7, "reason": "Why it fired: own-" + anchor["label"][:20] + "\n\nVerdict: y"}], {}, 0
         group = {m: ("g" + str(n), json.dumps({"m": list(E), "t": ""})) for n, m in enumerate(E)}
         with mock.patch.object(corr_llm, "_ask_full", ask), mock.patch.object(corr_llm, "_note_expected"), \
                 mock.patch.object(corr_llm, "_note_internet"), mock.patch.object(corr_llm, "_note_dns"):
             self.assertEqual(corr_llm._event_review({"model": "m", "provider": "lmstudio"}, ANCHOR, base,
                                                     [m for m in E if m != ANCHOR], "g", group=group), 1)
-        self.assertEqual(len(calls), 2, calls)  # the group, then one review for the dns-new-resolver kind
+        self.assertEqual(len(calls), 4, [c[0] for c in calls])  # the group, then one own review per other event
         self.assertIn("dns-new-resolver", calls[0][1])
-        self.assertIn("never looked at them", calls[1][2])
+        for c in calls[1:]:
+            self.assertIn("FOCUS ON THE ANCHOR", c[2])
+            self.assertIn("labelled suspicious", c[2])
         with corr_llm._db() as c:
-            L = dict(c.execute("SELECT eid, label FROM event_class WHERE eid IN (SELECT value FROM json_each(?))", (json.dumps(list(E)),)))
-        self.assertEqual(L[ANCHOR], "suspicious")
-        self.assertEqual(L["alert|901"], "suspicious")
-        self.assertEqual({L[m] for m in E if "dns-new-resolver" in m}, {"expected"})
+            R = {e: (l, r) for e, l, r in c.execute("SELECT eid, label, reason FROM event_class WHERE eid IN (SELECT value FROM json_each(?))", (json.dumps(list(E)),))}
+        self.assertEqual(R[ANCHOR][0], "suspicious")
+        for m in E:
+            if m != ANCHOR:
+                self.assertEqual(R[m][0], "expected", m)
+                self.assertIn("own-" + E[m]["label"][:20], R[m][1])  # its own write-up, not the anchor's
 
     def test_memo_with_failed_search_is_not_reused(self):
         """REQ: LLM-14"""

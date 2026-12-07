@@ -209,7 +209,7 @@ def posture(res):
             if "NOPASSWD" in (r.get("rule_details") or "") and not any(a in (r.get("rule_details") or "") for a in POLICY.get("nopasswd_allow", [])):
                 add("sudo NOPASSWD", f"{r.get('source')}: {r.get('header')} {r.get('rule_details')}", "warn", "passwordless root")
         dels = [r for r in Q.get("proc_deleted", []) if not any(r.get("path", "").startswith(a) for a in POLICY.get("deleted_allow", []))]
-        for r in dels[:10]:
+        for r in dels:
             sysp = r.get("path", "").startswith(SYS_BIN)
             add(f"deleted binary still running {r.get('path')}", f"pid {r.get('pid')} {r.get('name') or ''}".strip(), "warn" if sysp else "bad",
                 "replaced by an update; restart it" if sysp else "binary removed after start (fileless/malware technique)", crit=not sysp)
@@ -249,7 +249,7 @@ def findings(res, base, nightly=True):
                 if new:
                     add(f"osq-pkg|{host}|{','.join(sorted(new)[:5])}", "Info", f"{host}: {len(new)} new package(s): {', '.join(sorted(new)[:15])}")
                 continue
-            for k in new[:12]:
+            for k in new:
                 add(f"osq-new|{host}|{qid}|{k}", NEW_PRI[qid], f"{host}: new {LABEL[qid]}: {k}")
             gone = [k for k in hb[qid] if k not in cur]
             if qid in ("uid0", "authorized_keys", "sudoers", "systemd_custom", "crontab") and gone and nightly:

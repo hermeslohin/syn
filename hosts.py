@@ -347,6 +347,7 @@ def net_events(minutes, cap=10000):
         if inbound:
             k = f"{src.get('ip')}->:{dst.get('port')}"
             f = e["inbound"].setdefault(k, {"src": src.get("ip"), "port": dst.get("port"), "n": 0, "last": s["@timestamp"]})
+            f.setdefault("ent", (s.get("process") or {}).get("entity_id"))  # newest accepting process: its start line / container
         else:
             if dst.get("ip") and dst["ip"] not in e["dst"]:
                 e["dst"].append(dst["ip"])
@@ -357,6 +358,45 @@ def net_events(minutes, cap=10000):
                                           "community_id": (s.get("network") or {}).get("community_id")})
         f["n"] += 1
     return {"hosts": out, "events": len(r["hits"]["hits"]), "capped": len(r["hits"]["hits"]) >= cap}
+
+
+_CID = re.compile(r"(?:-id |/moby/|/k8s\.io/|docker-|cri-containerd-)([0-9a-f]{64})")
+_LINEAGE = {}  # entity_id -> text (a process's start line never changes)
+
+
+def lineage(ent, depth=6):
+    """Who a process is, from Elastic Defend's process events: its start command line (cwd) and, when it runs in a
+    container, the container id (runc / containerd-shim ancestors) - e.g. 'python /app/jeopardy.py --no-browser (cwd /app)
+    in container 2dacef692f76'. '' when Defend has no start event for it."""
+    if not ent:
+        return ""
+    if ent in _LINEAGE:
+        return _LINEAGE[ent]
+    cmd, cid, cur = "", "", ent
+    try:
+        for _ in range(depth):
+            r = q("logs-endpoint.events.process-default", {"size": 10, "query": {"term": {"process.entity_id": cur}},
+                  "_source": ["event.action", "process.command_line", "process.args", "process.working_directory", "process.parent.entity_id"]})
+            hits = [h["_source"] for h in r["hits"]["hits"]]
+            if not hits:
+                break
+            ex = next((h for h in hits if "exec" in str((h.get("event") or {}).get("action"))), hits[0])
+            p = ex.get("process") or {}
+            line = p.get("command_line") or " ".join(p.get("args") or [])
+            if not cmd and line and not re.match(r"\S*(runc|containerd-shim)", line):
+                cmd = line[:160] + (f" (cwd {p['working_directory']})" if p.get("working_directory") else "")
+            m = _CID.search(" ".join(str((h.get("process") or {}).get("command_line") or "") for h in hits))
+            if m:
+                cid = m.group(1)[:12]
+                break
+            cur = (p.get("parent") or {}).get("entity_id")
+            if not cur:
+                break
+    except Exception:  # noqa: BLE001 - attribution is a by-product; the finding stands without it
+        return ""
+    out = (cmd or "") + (f" in container {cid}" if cid else "")
+    _LINEAGE[ent] = out.strip()
+    return _LINEAGE[ent]
 
 
 def net_findings(net, base, feeds=None, watch=False):
@@ -401,7 +441,7 @@ def net_findings(net, base, feeds=None, watch=False):
                                   f"{p} (user {v['user']}) opened an Internet connection to {ip}:{port} x{f['n']} - possible reverse shell / download"))
                 if port in bad_ports:
                     F.append((f"hnet-port|{tag}", "Investigate", f"{host}: {p} connected to {ip} on suspicious port {port} (C2/Tor/IRC/mining) x{f['n']}"))
-            newlisten = {}
+            newlisten, nl_ent = {}, {}
             for k, f in v["inbound"].items():
                 src = f["src"]
                 lk = f"{pname}:{f['port']}"
@@ -409,13 +449,16 @@ def net_findings(net, base, feeds=None, watch=False):
                     new = hseeded and lk not in known_listen
                     F.append((f"hnet-in|{host}|{lk}|{src}", "Investigate" if new or susp_path or shell_like else "Review",
                               f"{host}: {p} accepted an Internet connection from {src} on port {f['port']} x{f['n']}"
-                              + (" - NEW listener for this process" if new else "")))
+                              + (" - NEW listener for this process" if new else "")
+                              + ((" - started as " + lineage(f.get("ent"))) if new and lineage(f.get("ent")) else "")))
                 elif hseeded and known_listen and lk not in known_listen and not (src or "").startswith(("127.", "::1")) \
                         and not (isinstance(f["port"], int) and f["port"] >= 32768):  # skip loopback + ephemeral ports
                     newlisten.setdefault(lk, set()).add(src)
+                    nl_ent.setdefault(lk, f.get("ent"))
             for lk, srcs in newlisten.items():
+                who = lineage(nl_ent.get(lk))
                 F.append((f"hnet-newlisten|{host}|{lk}", "Review", f"{host}: {p} accepted connections on port {lk.split(':')[-1]} "
-                          f"for the first time (from {', '.join(sorted(map(str, srcs))[:4])})"))
+                          f"for the first time (from {', '.join(sorted(map(str, srcs))[:4])})" + (f" - started as {who}" if who else "")))
             for d in v["dns"]:
                 if feeds:
                     try:
@@ -544,6 +587,14 @@ def as_of(base, since):
     return out
 
 
+def _new_execs(base, host, ex):
+    """Executables in `ex` not yet in the host's exec baseline (none on a host still being seeded)."""
+    known = base.get(host, {}).get("exec", {})
+    if not known or not seasoned(base, host):
+        return []
+    return [e for e in ex if e not in known and not any(e.startswith(a) for a in EXEC_ALLOW)]
+
+
 def update_baseline(snap):
     base = load_base()
     today = time.strftime("%Y-%m-%d")
@@ -633,11 +684,8 @@ def findings(data, base, nightly=True):
             + f" cmd: {s['cmd'][:140]}")
     if seeded:
         for host, ex in pr.get("execs", {}).items():
-            known = base.get(host, {}).get("exec", {})
-            if not known or not seasoned(base, host):
-                continue
-            new = [e for e in ex if e not in known and not any(e.startswith(a) for a in EXEC_ALLOW)]
-            for e in new[:15]:
+            new = _new_execs(base, host, ex)
+            for e in new:
                 v = ex[e]
                 add(f"exec-new|{host}|{e}", "Review", f"New executable on {host}: {e} (x{v['count']}, user {','.join(v['users'])}, "
                     f"parent {','.join(v['parents'][:2])}, sha256 {str(v['sha256'])[:16]})")

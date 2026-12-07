@@ -22,7 +22,9 @@ function fb(n) {
   return (i ? n.toFixed(n < 10 ? 2 : n < 100 ? 1 : 0) : n.toFixed(0)) + " " + u[i];
 }
 const fn = (n) => (n == null || n === "" ? "" : (+n).toLocaleString());
-const ft = (t) => { if (!t) return ""; const d = new Date(t); return isNaN(d) ? esc(t) : d.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }); };
+// one shared formatter: toLocaleString(locale, options) builds a new one on every call (~30 us; 8,000 chart labels = 0.3 s)
+const _FT = new Intl.DateTimeFormat([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+const ft = (t) => { if (!t) return ""; const d = new Date(t); return isNaN(d) ? esc(t) : _FT.format(d); };
 const sevCls = (s) => "sev-" + String(s ?? "unknown").toLowerCase().replace(/[^a-z]/g, "");
 const badge = (s) => `<span class="badge ${sevCls(s)}">${esc(s ?? "—")}</span>`;
 const sevRank = (s) => ({ critical: 0, very_high: 0, investigate: 0, high: 1, review: 2, medium: 2, low: 3, info: 4, fyi: 4 }[String(s).toLowerCase()] ?? 5);
@@ -387,9 +389,40 @@ const _pending = [];
 // cv._sig: the chart's data, for morphSig() (a re-render keeps a chart whose data did not change). Charts built during a
 // re-render do not animate in: an animation there looks like the whole page reloading.
 function queueChart(canvas, cfg) { try { canvas._sig = JSON.stringify([cfg.type, cfg.data]); } catch (_) { canvas._sig = String(Math.random()); } _pending.push([canvas, cfg]); }
-function flushCharts() { while (_pending.length) { let [cv, cfg] = _pending.shift(); if (!cv.isConnected) continue;
+// Charts are built on demand: a chart whose box is collapsed, or far below the screen, is only built when the box is
+// opened or scrolled near (IntersectionObserver; a collapsed box's body is display:none, so it never intersects).
+// A page with many boxes no longer pays for charts nobody looks at.
+const _lazyCharts = new Set();
+const _chartIO = typeof IntersectionObserver === "function" ? new IntersectionObserver((es) => {
+  for (const e of es) {
+    if (!e.isIntersecting) continue;
+    const cv = e.target, cfg = cv._lazyCfg; _chartIO.unobserve(cv); _lazyCharts.delete(cv); cv._lazyCfg = null;
+    if (cfg && cv.isConnected && !Chart.getChart(cv)) makeChart(cv, cfg);
+  }
+}, { rootMargin: "400px 0px" }) : null;
+// A line chart over thousands of points (one per review run) is thinned to <= 600 points, each the highest value of
+// its bucket (so spikes stay visible) and drawn without animation: 8,000 x 6 animated points took ~2.5 s to build.
+const CHART_MAX_PTS = 600;
+function thinChart(cfg) {
+  const d = cfg.data, n = d?.labels?.length || 0;
+  if (cfg.type !== "line" || n <= CHART_MAX_PTS || cfg.options?.onClick
+    || !(d.datasets || []).every((ds) => Array.isArray(ds.data) && ds.data.length === n && ds.data.every((v) => v == null || typeof v === "number"))) return cfg;
+  const k = Math.ceil(n / CHART_MAX_PTS), starts = [];
+  for (let i = 0; i < n; i += k) starts.push(i);
+  const labels = starts.map((i) => d.labels[Math.min(n - 1, i + k - 1)]);
+  const datasets = d.datasets.map((ds) => ({ ...ds, pointRadius: ds.pointRadius ?? 0, data: starts.map((i) => {
+    let m = null; for (let j = i; j < Math.min(n, i + k); j++) { const v = ds.data[j]; if (v != null && (m == null || v > m)) m = v; } return m; }) }));
+  return { ...cfg, data: { ...d, labels, datasets }, options: { ...(cfg.options || {}), animation: false } };
+}
+function makeChart(cv, cfg) {
+  cfg = thinChart(cfg);
   if (S._morphing) cfg = { ...cfg, options: { ...(cfg.options || {}), animation: false } };
-  S.charts.push(new Chart(cv, cfg)); } }
+  S.charts.push(new Chart(cv, cfg));
+}
+function flushCharts() {
+  for (const cv of _lazyCharts) if (!cv.isConnected) { _chartIO.unobserve(cv); _lazyCharts.delete(cv); cv._lazyCfg = null; }  // page left before it was shown
+  while (_pending.length) { const [cv, cfg] = _pending.shift(); if (!cv.isConnected) continue;
+    if (_chartIO) { cv._lazyCfg = cfg; _lazyCharts.add(cv); _chartIO.observe(cv); } else makeChart(cv, cfg); } }
 
 Chart.defaults.color = "#a3a3a6"; Chart.defaults.borderColor = "#26262b"; Chart.defaults.font.family = "-apple-system, BlinkMacSystemFont, \"Segoe UI\", Inter, Roboto, sans-serif";
 Chart.defaults.maintainAspectRatio = false; Chart.defaults.resizeDelay = 150; Chart.defaults.plugins.legend.labels.boxWidth = 12;
@@ -802,6 +835,39 @@ function fleetTable(filterHost) {
     { k: "unhealthy_reason", t: "Reason", fmt: (v, r) => esc([v, ...(r.bad_components || []).map((b) => (typeof b === "string" ? b : b.id || b.name || JSON.stringify(b)))].filter(Boolean).join(", ")) },
     { k: "version", t: "Agent" }, { k: "policy", t: "Policy", cls: "small" }], f, { search: false, onclick: (r) => go("endpoint/" + r.host) });
 }
+function vrEndpointsCard() {
+  // Endpoints > Velociraptor: which hosts run the Velociraptor client now and whether the AI's host look-ups on them work.
+  // Look-ups only ever go to hosts listed here as running (velociraptor.running()); Elastic Agent hosts without it are listed as not installed.
+  const c = card("Velociraptor", `<div class="empty">Loading Velociraptor clients…</div>`);
+  c.id = "ep-vr";
+  const body = c.querySelector(".empty").parentElement;
+  const ago = (t) => { if (!t) return "never"; const m = Math.max(0, Math.round((Date.now() / 1000 - t) / 60)); return m < 1 ? "just now" : m < 120 ? `${m} min ago` : m < 2880 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} d ago`; };
+  const ST = { working: ["sev-good", "working"], failing: ["sev-bad", "failing"], offline: ["sev-medium", "not running"], none: ["sev-unknown", "not installed"] };
+  api("/api/endpoints/velociraptor").then((d) => {
+    if (!d.integration) { body.innerHTML = `<div class="empty">Velociraptor is not set up (Configuration &gt; Integrations &gt; Velociraptor).</div>`; return; }
+    const cl = d.clients || [];
+    const have = (h) => cl.some((x) => hostMatch(x.host, h));
+    const missing = endpointHosts().filter((h) => !have(h)).sort().map((h) => ({ host: h, status: "none", lookups: 0, errors: 0 }));
+    const rows = [...cl, ...missing];
+    const n = (s) => rows.filter((r) => r.status === s).length;
+    const lu = (r) => r.last ? `${r.last.ok ? "ok" : "failed"} · ${ago(r.last.ts)}` : (r.status === "none" ? "" : "none in 24 h");
+    body.innerHTML = `<div class="small muted">A host is <b>working</b> when its Velociraptor client checked in within ${fn(Math.round((d.online_s || 600) / 60))} min and its newest AI look-up (24 h) succeeded or there was none;
+      <b>failing</b> when it checked in but its newest look-up failed; <b>not running</b> when it is enrolled but has not checked in (stopped or uninstalled);
+      <b>not installed</b> for Elastic Agent hosts with no Velociraptor client. Look-ups (event reviewer ${d.reviewer ? "on" : "off"}, Ask AI ${d.chat ? "on" : "off"}) only ever run on working or failing hosts.</div>
+      ${d.error ? `<div class="small bad" style="margin-top:4px">${esc(d.error)}</div>` : ""}`;
+    body.insertAdjacentHTML("beforeend", kpis([["Working", n("working"), n("working") ? "good" : ""], ["Failing", n("failing"), n("failing") ? "bad" : "good"],
+      ["Not running", n("offline"), n("offline") ? "warn" : "good"], ["Not installed", n("none")]]));
+    body.appendChild(table(null, [{ k: "host", t: "Host", fmt: (v) => hostLink(v) },
+      { k: "status", t: "Status", fmt: (v) => `<span class="badge ${ST[v][0]}">${ST[v][1]}</span>` },
+      { k: "last_seen", t: "Checked in", fmt: (v, r) => r.status === "none" ? "" : ago(v) },
+      { k: "os", t: "OS" }, { k: "addresses", t: "Addresses", cls: "small mono", fmt: (v) => esc((v || []).join(", ")) },
+      { k: "lookups", t: "Look-ups 24 h", num: true }, { k: "errors", t: "Failed", num: true },
+      { k: "avg_seconds", t: "Avg s", num: true, fmt: (v) => v == null ? "" : String(v) },
+      { k: "last", t: "Newest look-up", fmt: (v, r) => `<span title="${esc(v?.error || "")}">${esc(lu(r))}</span>${v && !v.ok ? `<div class="small muted">${esc((v.error || "").slice(0, 120))}</div>` : ""}` }],
+      rows, { search: false, onclick: (r) => go("endpoint/" + r.host) }));
+  }).catch((e) => { body.innerHTML = `<div class="empty">Velociraptor status unavailable: ${esc(e.message || e)}</div>`; });
+  return c;
+}
 function unifiHealthHtml() {
   const h = S.snap.raw.unifi?.health; if (!h) return `<div class="empty">No UniFi data</div>`;
   return `<div class="chips" style="margin-bottom:10px">${entries(h.status).map(([k, v]) => `<span class="chip">${esc(k)} ${badge(v)}</span>`).join("")}</div>
@@ -995,6 +1061,7 @@ V.endpoints = (el, arg) => {
     ["Defend failures", kpiLink("defend", (H.defend || []).filter((d) => d.status !== "success").length), (H.defend || []).some((d) => d.status !== "success") ? "bad" : "good"]]));
   if (EP_KINDS[arg]) epDrill(arg, el);
   el.appendChild(card("Fleet", fleetTable()));
+  el.appendChild(vrEndpointsCard());
   const hosts = endpointHosts();
   const rows = hosts.map((h) => ({ host: h, ip: S.idx.hostIp[h] || "", findings: hfo.filter((f) => f.text?.toLowerCase().includes(h.toLowerCase()) || f.key?.toLowerCase().includes(h.toLowerCase())).length,
     syslog: entries(H.syslog?.[h]).reduce((s, [, v]) => s + (v.count || 0), 0), events: entries(H.telemetry?.[h]).reduce((s, [, v]) => s + (v.count || 0), 0), exec: H.exec_counts?.[h] ?? "" }));

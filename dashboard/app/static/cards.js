@@ -21,6 +21,7 @@
     c.classList.toggle("collapsed", collapsed); const h = c.querySelector(":scope > h2"); if (h) h.setAttribute("aria-expanded", String(!collapsed));
     if (c.dataset.cc) setTimeout(() => cue(c), 0);
     if (!collapsed) setTimeout(() => { window.dispatchEvent(new Event("resize")); if (c.classList.contains("cc-sized")) applySizes(); }, 0);  // charts sized while hidden; a sized box re-checks its rows
+    if (!collapsed && c.isConnected) c.dispatchEvent(new CustomEvent("cc-open", { bubbles: true }));  // on-demand content (related.js) fills in now
     if (remember) { saved[id(c)] = collapsed ? 1 : 0; try { localStorage.setItem(KEY, JSON.stringify(saved)); } catch (_) {} }
   };
   const at = () => new URLSearchParams(location.hash.split("?")[1] || "").get("at");
@@ -78,6 +79,10 @@
   }
   const scrollers = (c) => { const b = c.querySelector(":scope > .cc-body"); return b ? [b, ...b.querySelectorAll(".tblwrap, pre")] : []; };
   function cue(c) {
+    if (c.classList.contains("collapsed")) {  // nothing to measure in a closed box (reading layout here cost ~1 s on long pages)
+      for (const k of ["cc-has-more", "cc-has-above", "cc-can-more"]) if (c.classList.contains(k)) c.classList.remove(k);
+      return;
+    }
     let more = null, up = null, can = false;
     for (const s of scrollers(c)) {
       // only a real scroller counts: a table wrapper with overflow-y visible is taller than its box but scrolls with the

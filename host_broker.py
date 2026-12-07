@@ -21,6 +21,9 @@ the host (systemd user unit netmon-broker.service, plain /usr/bin/python3, stdli
                   {action: images | image | images_run} -> container image updates + CVEs (kube_images.py; images_run
                   starts a background scan, Trivy in a container).
   POST /esquery   {query, anchor} -> one bounded, read-only Elasticsearch search for the event reviewer
+  POST /velociraptor {action: clients | collect | test, ...} -> Velociraptor host look-ups for the event reviewer
+                  (velociraptor.py): the enrolled hosts, or one collection of ALLOWED read-only artifacts from one host
+                  (no VQL; only the validated parameters velociraptor.PARAMS allows, FORCED values always win). At most 120 collections per hour.
   POST /iochunt   {iocs: [{kind, value}], days} -> indicators from a threat report the AI read: seen here in the last
                   30 days? (es_context.hunt: one aggregation, DSL built from validated values). At most 120 per hour.
                   (es_context.py builds it from a structured request; the model never sends DSL). At most 600 per hour.
@@ -30,7 +33,6 @@ the host (systemd user unit netmon-broker.service, plain /usr/bin/python3, stdli
 
 Every request needs "Authorization: Bearer <NETMON_BROKER_KEY>" (dashboard/.env).
 """
-import tempfile
 import hmac, json, os, subprocess, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -55,32 +57,6 @@ def _key():
 KEY = _key()
 
 
-_claude_sent = []
-CLAUDE_RATE = (60, 3600)
-
-
-def claude_search(b):
-    """Planning review page: the admin's plain-English request -> one search, written by the Claude app on this host
-    (`claude -p`, no tools, no session kept). Output is for the admin only - never training data. At most 60 an hour."""
-    import subprocess
-    with _lock:
-        now = time.time()
-        _claude_sent[:] = [t for t in _claude_sent if now - t < CLAUDE_RATE[1]]
-        if len(_claude_sent) >= CLAUDE_RATE[0]:
-            raise ValueError("rate limit: too many Claude search requests this hour")
-        _claude_sent.append(now)
-    prompt = str(b.get("prompt") or "")[:24000]
-    system = str(b.get("system") or "")[:12000]
-    if len(prompt) < 20:
-        raise ValueError("empty request")
-    cmd = ["/usr/local/bin/claude", "-p", "--tools", "", "--no-session-persistence", "--output-format", "json", "--append-system-prompt", system]
-    r = subprocess.run(cmd, input=prompt, capture_output=True, text=True, timeout=150, cwd=tempfile.gettempdir())  # noqa: S603
-    if r.returncode:
-        raise ValueError("claude failed: " + (r.stderr or r.stdout)[:200])
-    d = json.loads(r.stdout)
-    return {"text": d.get("result") or "", "cost_usd": d.get("total_cost_usd"), "model": "Claude"}
-
-
 def esquery(b):
     import es_context
     with _lock:
@@ -93,6 +69,35 @@ def esquery(b):
     out = es_context.run(b.get("query"), b.get("anchor"))
     out["seconds"] = round(time.time() - t, 2)
     return out
+
+
+_vr_sent = []
+VR_RATE = (120, 3600)  # Velociraptor collections per hour (each is also capped per event by the dashboard)
+
+
+def vr_ctl(b):
+    """Velociraptor host look-ups (velociraptor.py). clients -> the enrolled hosts; collect {client_id, artifacts, focus} ->
+    one collection; test {api_config} -> reach the API with an unsaved API client config (Integrations > Test)."""
+    import velociraptor as vr
+    a = b.get("action")
+    if a == "test":
+        return vr.test(str(b.get("api_config") or ""))
+    if a == "clients":
+        return {"clients": vr.clients(force=bool(b.get("force"))), "artifacts": vr.catalog()}
+    if a == "collect":
+        with _lock:
+            now = time.time()
+            _vr_sent[:] = [t for t in _vr_sent if now - t < VR_RATE[1]]
+            if len(_vr_sent) >= VR_RATE[0]:
+                raise ValueError("rate limit: too many Velociraptor collections this hour")
+            _vr_sent.append(now)
+        arts = b.get("artifacts")
+        focus = b.get("focus")
+        if not isinstance(arts, list) or (focus is not None and not isinstance(focus, list)):
+            raise ValueError("artifacts / focus: lists")
+        arts = [x if isinstance(x, dict) else str(x) for x in arts[:10]]  # names or {name, params}: velociraptor.normalize() validates
+        return vr.collect(str(b.get("client_id") or ""), arts, [str(x)[:120] for x in (focus or [])[:40]])
+    raise ValueError("unknown action")
 
 
 _ioc_sent = []
@@ -420,12 +425,12 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, section(b))
             if self.path == "/research-event":
                 return self._send(200, research_event(b))
-            if self.path == "/claude-search":
-                return self._send(200, claude_search(b))
             if self.path == "/esquery":
                 return self._send(200, esquery(b))
             if self.path == "/iochunt":
                 return self._send(200, iochunt(b))
+            if self.path == "/velociraptor":
+                return self._send(200, vr_ctl(b))
             if self.path == "/evtime":
                 return self._send(200, evtime_req(b))
             if self.path == "/clef":

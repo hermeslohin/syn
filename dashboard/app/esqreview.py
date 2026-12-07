@@ -114,14 +114,7 @@ def translate(iid, text, user="admin"):
             "Put a plain-English reason in \"why\". Answer {\"queries\": [one query], \"web\": []}.\n"
             + corr_llm.ES_SYSTEM.format(left=1, sources=corr_llm.ES_SOURCES))
     usr = (cur["prompt"][:3500] + "\n\nANALYST REQUEST: " + text + "\n\nAnswer ONLY {\"queries\": [one search], \"web\": []}.")
-    w = corr_llm.config()["es_writer"]
-    if w["provider"] == "claude-app":  # the Claude app on the host, through the broker (no API key in Syn)
-        res = corr_llm.broker("/claude-search", {"system": sysm, "prompt": usr}, timeout=170)
-        qs = [q for q in (corr_llm._plan_json(res.get("text") or "").get("queries") or []) if isinstance(q, dict)]
-        if not qs:
-            raise ValueError("Claude could not turn that into a search - try rephrasing")
-        return {"query": corr_llm._fix_query(qs[0]), "model": "Claude (app)"}
-    target = {"provider": w["provider"], "model": w["model"]} if w["provider"] and w["model"] else (corr_llm.es_planner_target() or corr_llm.config()["correlation"])
+    target = corr_llm.es_planner_target() or corr_llm.config()["correlation"]
     txt, _u, _s = corr_llm._complete(target, sysm, usr, 700, "esq-translate", f"Syn ({user})", queries=True,
                                      schemas=(corr_llm.SCHEMA, corr_llm.PSCHEMA), fmts=(corr_llm.FMT, corr_llm.PFMT))
     qs = [q for q in (corr_llm._plan_json(txt).get("queries") or []) if isinstance(q, dict)]

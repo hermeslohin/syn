@@ -355,6 +355,39 @@ The watcher also checks file hashes and file names on the lists: files Zeek saw 
 files Elastic Defend saw (sha256, image and file names). Event artifacts carry full hashes, bare file names and external
 IPs, and any artifact a list names says `listed in <feeds>`.
 
+## 7f. Velociraptor host look-ups (optional)
+
+With a [Velociraptor](https://docs.velociraptor.app/) server and its agent on your hosts, the event reviewer can see what is
+going on on a host before it plans its Elasticsearch searches and decides: which program owns a connection or a listening
+port and how it was started, who is logged in, which accounts, services and scheduled jobs exist.
+
+1. Expose the Velociraptor **API** (gRPC, port 8001, mutual TLS) where the Syn host can reach it. Behind Traefik use a TCP
+   route with TLS **passthrough** matching `HostSNI(\`VelociraptorServer\`)` (the API client always sends that SNI), and set
+   `API.bind_address: 0.0.0.0` in the server config.
+2. On the server: `velociraptor --config server.config.yaml config api_client --name syn --role investigator syn-api.yaml`.
+   Set `api_connection_string` in that file to the address Syn dials (e.g. `velociraptor-api.example.lan:443`).
+3. Put the Velociraptor binary for the Syn host at `~/.local/lib/syn/velociraptor` (home of the user running the host
+   broker; a fixed path). Check its GPG signature first.
+4. **Configuration > Integrations > Velociraptor**: paste the whole `syn-api.yaml` (write-only; it holds the client key),
+   tick **Enabled**, **Test** (lists the enrolled hosts), **Save**.
+5. **AI pipeline configuration > Event reviewer look-ups > Velociraptor host look-ups**: on, and how many hosts per event
+   (1-5). **Models > Velociraptor planner** picks the model that chooses the collections (none = the event reviewer's model).
+6. Untick any query you do not want Syn to run under **Queries Velociraptor may run** on the same Integrations card
+   (all on by default). Every query is audit-logged as `velociraptor.collect`.
+7. Optional: **Models > Velociraptor host look-ups · Ask AI chat** lets Ask AI collect host state too (admins and network
+   defenders; at most 4 look-ups per message).
+
+Windows registry reads use Syn's own artifact `Custom.Syn.Windows.RegistryKey` (read-only `glob()` over the registry
+accessor). Load it on the server, e.g. from a ConfigMap mounted read-only and passed with `--definitions <dir>`.
+
+How it works: for an event that names an enrolled host (by address or host name), the planner model picks up to 3 artifacts
+per host from a fixed read-only list (processes, sockets with programs, accounts, logins, SSH logins, services, crontab,
+mounts, ARP, interfaces; Windows and macOS equivalents). The host broker collects them with their default parameters; the
+model never writes VQL. A host's results are reused for 10 minutes; at most 120 collections an hour. The rows reach the
+Elasticsearch planner and the event reviewer as `<host_result>` data. **AI pipeline monitoring > Look-ups** shows
+look-ups in 24 h, the share of reviews, average time and failures. Turn it off with the same switch: no model call and no
+collection.
+
 ## 8. Ask AI chat (optional)
 
 The chat runs inside the dashboard (`dashboard/app/chat.py`) with the chat model chosen on **AI pipeline configuration → Models**. It has no terminal, file, memory or settings tools. It can only search and read the web and query Syn through the read-only `netmon_*` tools (from `netmon_mcp.py`, which opens SQLite read-only). Admins can also pick a model per message in the chat header.

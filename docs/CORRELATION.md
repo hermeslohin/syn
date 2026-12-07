@@ -100,7 +100,7 @@ services), muted for 12 h per *(from, to, protocol, level)*.
 | Type | Source |
 |---|---|
 | Alert | watcher alerts in the window (for the newest snapshot: up to now) |
-| Finding | baseline behaviour findings |
+| Finding | baseline behaviour findings, except the threat-intel kinds (`ti-*`): those feed matches are the Threat intel (`ti`) events, so a per-device finding would duplicate them |
 | IDS | Suricata signatures (very chatty info rules are skipped) |
 | Admin | admin sessions (above) |
 | Endpoint | Elastic Agent / osquery host findings |
@@ -173,13 +173,17 @@ stages; with it off, the older event reviewer-only flow is used (described at th
    domain are reviewed again apart. A group **settles** once its newest event is one **event window** old
    and none of its links is undecided (late Elasticsearch arrivals are covered by the pull gate below, not a fixed
    slack); the worker loop then makes **one** event reviewer call for the whole group — the most severe, best-connected member is the anchor,
-   the other members are its candidates — and stores the label and reason on **every member** (each weighed against
-   its own person's verdict). **Members the group review never looked at (LLM-14):** the look-ups-first step is shown
-   the group's other kinds of events (a finding's rule, else the event type) as search options; the planner picks what
-   to search. If the group comes out *suspicious*, a member of another kind than the anchor whose own artifacts (resolver,
-   domain, process, peer - not its own device's address) appear nowhere in the searches run or the reason does **not**
-   inherit *suspicious*: each such kind (up to 4 per group, biggest first) gets its own event reviewer call with its own
-   look-ups, told it was part of that group. Saved look-ups (memo, 6 h) are kept per anchor *and* the group's kinds of
+   the other members are its candidates. **Each event's verdict is about that event (LLM-14):** the group review's label
+   and reason are stored only on the anchor and on repeats of it (same kind, same text apart from counts, same own
+   artifacts; each weighed against its own person's verdict). Every other member gets its **own** event reviewer call
+   with itself as the anchor and its own look-ups, told the group's main event and that event's label as context only
+   (repeats of that member share its call). The look-ups-first step of the group review is shown the group's other kinds
+   of events (a finding's rule, else the event type) as search options. A host's new-listener finding names the program
+   behind it (start command line, working directory, container id) from Elastic Defend's process events, and the review of
+   any host event naming a program on a Fleet endpoint runs two standard look-ups outside the planner's budget: how the
+   program was started (command line, parent) in the day before and its network activity around the event. The planning
+   step is told its look-ups exist to show the reviewer and the person WHY the anchor fired and WHAT is behind it (LLM-17).
+   Saved look-ups (memo, 6 h) are kept per anchor *and* the group's kinds of
    events, and are not reused when one of their searches failed. Until then the group's events show **⏳ Pending review · settles at HH:MM** on every
    page that shows a label (table `review_pending`, rewritten each pass). The reviewer works on the newest review run
    plus every kept older run that still holds an open event with no label (a run covers one window, so a group
@@ -203,6 +207,10 @@ stages; with it off, the older event reviewer-only flow is used (described at th
    one window + 5 min); if it joins an already labelled group, that group is re-reviewed once. A late event whose
    partners arrived long before it is labelled with whatever it links to among the events of the same late batch.
    A group that keeps changing for 3 settle waits (a scan firing every minute) is reviewed anyway.
+   A settled group the event reviewer has not reached **60 minutes** after it was ready (`STALE_S`; newer and more severe
+   groups go first, so under a backlog old low-severity groups can starve) is **dropped from the queue**: its unlabelled
+   events show *Not reviewed: timed out* and stay open for a person. It is queued again only
+   when the group changes (a new member gives it a new settle time).
    **Fast path:** a *high*-severity event with no label yet gets a provisional single-event review at once (at most 5 per
    pass) so alarms do not wait; its group review replaces it after the settle. Each call is one `review_events` row
    with `members` (events labelled), `kind` (group / fast / overdue) and `delay` (seconds from settling to the review).
@@ -505,9 +513,10 @@ candidate links each setting affects.
 
 | Limit | What it does | Default |
 |---|---|---|
-| **Link types** (grid) | Every event type (`ids`, `alert`, `admin`, `ti`, `gw`, `host`, `finding`, `vuln`, `seg`) × severity (`low`, `medium`, `high`) against every other: each cell is **review** or **skip**. Click a cell to flip it. Cells you never touched inherit the default. | review, except on a brand-new deployment (no verdicts yet): skip, so nothing is sent until an admin opts in |
+| **Link types** (grid) | Every event type (`ids`, `alert`, `admin`, `ti`, `gw`, `host`, `finding`, `vuln`, `seg`) × severity (`low`, `medium`, `high`) against every other: each cell is **review** or **skip**. Click a cell to flip it. Cells you never touched inherit the default. The number in a cell is the **distinct candidate links of that pair seen in the last 24 hours**: every 5-minute snapshot's correlation map is recorded (`link_seen` table in `corr_llm.db`, by the dashboard's ingest loop), a link counts once however many snapshots it was in and drops out 24 h after it was last seen; links with a verdict count too. Nightly reports / time ranges (maps over 6 h) are not recorded. Until 24 h have been recorded the text says *counting since* the first record. Hovering a cell also shows its count in the newest snapshot, and the text gives the newest snapshot's span, events and links. The card title's total is the same 24 h count. | review, except on a brand-new deployment (no verdicts yet): skip, so nothing is sent until an admin opts in |
+| **Event kinds** (its own card under AI pipeline configuration > **Event review**, saved with the review limits) | Every event has a **kind** within its type (`correlate.kind_of`): the finding / endpoint-finding / vulnerability kind (`finding:port-spike`, `host:net-new`, `vuln:sec`), the alert key (`alert:inport`; host alerts by their check, `alert:host-syslog`), threat-intel direction (`ti:in` / `out` / `dom`), IDS rule family (first two words, `ids:ET SCAN`), gateway event key, admin protocol, `alarm:alarm`. Each kind is **review** or **skip** (buttons grouped by type, plus *all review* / *all skip* per type; every kind of the stored events (eventstore `events`) last seen in the past 30 days is listed, so kinds such as `finding:upload-spike` or `alert:newmac` (new device) can be switched before they recur; the number is its distinct events in 24 h, then in 30 days; cached 10 minutes). A skipped kind is still an event: it is stored, correlated, its links are decided by the decision model and it shows as related on other events, but it is never sent to the event reviewer: not as a group's anchor, not as a member of another group's review, not in a member's own review; an open one shows *Not reviewed: kind off (…)*. Stored as `review_limits.event_kinds` (only the skipped kinds). Labels already given stay. | review (every kind, including new ones) |
 | **Severity of `seg`** | Segmentation issues and findings are their own type. Their severity is set by the port: **high** = admin / remote-control ports (SSH, RDP, SMB, WinRM, databases, Docker and Kubernetes APIs, the policy's `sensitive_ports`), **low** = standard service ports (`standard_ports`, default web, mail, DNS, NTP, LDAP…), **medium** = any other (odd) port. All other types take the event's own severity (critical/severe/investigate = high; moderate/warning/review = medium; anything else low). | – |
-| **Time window** | Shown here, set as the **event window** (More > Settings > Site > `event_window_minutes`): only events that happened within X minutes of each other are correlated. The gap is measured between the two events' time spans. Events without a time (open vulnerabilities) are never "apart". The box shows how many candidate links are outside the window now. | 5 min |
+| **Time window** | Shown here, set as the **event window** (More > Settings > Site > `event_window_minutes`): only events that happened within X minutes of each other are correlated. The gap is measured between the two events' time spans. Events without a time (open vulnerabilities) are never "apart". The box shows how many candidate links are outside the window now (newest snapshot). | 5 min |
 | **Max links per event** | Undecided links one event may have. Best script score first; a link needs room at both of its events; the rest are skipped. `0` = no cap, at most 200. | 0 |
 | **Discard old verdicts** | Delete verdicts (and artifacts) whose pair has not been a candidate link for more than N days. Runs hourly after a snapshot has refreshed the "last seen" times; person-made verdicts are kept and the freed space is returned to the disk. `0` = keep forever, at most 3650. | 0 |
 | **Classify events** | See above. | off |
@@ -664,6 +673,96 @@ How a review works with searches on:
 The AI pipeline pages shows the setting in the **Event reviewer look-ups** box (Elasticsearch and web searches per event,
 look-ups first, and how many were used in 24 h), the searches made in the current pass, and a
 **Event reviewer searches** box with the newest 50 (event under review, the search and its *why*, hits, model).
+
+#### Velociraptor host look-ups
+
+**Velociraptor host look-ups** (AI pipeline configuration → **Event reviewer look-ups**, admin, default off, 1–5 hosts per
+event review, default 2; `llm_config` → `velociraptor`) let the review see what is going on on a host right now, through
+the [Velociraptor](https://docs.velociraptor.app/) agent installed on it. It needs Configuration → Integrations →
+Velociraptor (an API client config, see SETUP.md §7f). The point is to give the **Elasticsearch planner** and the event
+reviewer the host's side of the story: which program owns the connection or the listening port, how it was started and
+by whom, who logged in, which services, accounts and scheduled jobs exist.
+
+1. **Which hosts.** The events under review (anchor and candidates) are matched to the Velociraptor clients that **run
+   Velociraptor now** by address (an address that sits on more than one client, such as a docker bridge, is ignored) or
+   by short host name as a whole word. A client counts as running when it checked in with the server within 10 minutes
+   (`velociraptor.ONLINE_S`, judged when the client list is read); an enrolled client that stopped or was uninstalled stays
+   on the server's list but is never offered to the planner or Ask AI, and the host broker refuses to collect from it
+   (it re-reads the list first, so a host that just came back is not refused). No match: nothing happens, no model call.
+   The Endpoints page's **Velociraptor** card shows which hosts are working.
+2. **Velociraptor planner.** One call to the **Velociraptor planner** model (AI pipeline configuration → Models; *none*
+   = the event reviewer's model; set to `qwen4-35b-a3b` here) picks, for at most N hosts, at most 3 artifacts each from a
+   **fixed read-only list** for that host's OS, with a one-sentence *why*:
+
+   | Area | Linux | Windows | macOS |
+   |---|---|---|---|
+   | Processes | `Linux.Sys.Pslist` | `Windows.System.Pslist` | `MacOS.Sys.Pslist` |
+   | Sockets / listening ports | `Linux.Network.NetstatEnriched` (all, with program) · `Linux.Network.Netstat` (listening only) | `Windows.Network.Netstat` · `Windows.Network.ListeningPorts` | `MacOS.Network.Netstat` |
+   | Accounts and logins | `Linux.Sys.Users` · `Linux.Users.InteractiveUsers` · `Linux.Sys.LastUserLogin` · `Linux.Syslog.SSHLogin` | `Windows.Sys.Users` | `MacOS.System.Users` |
+   | Services, scheduled tasks, autoruns | `Linux.Sys.Services` · `Linux.Sys.Crontab` · `Linux.Sysinternals.Autoruns` (with SHA256 and file times) | `Windows.System.Services` · `Windows.System.TaskScheduler` · `Windows.Sys.StartupItems` · `Windows.Sysinternals.Autoruns` (signer, time, hashes) | |
+   | Event logs | `Linux.Forensics.Journal` | `Windows.EventLogs.EvtxHunter` | |
+   | Files (hashes and timestamps) | `Linux.Search.FileFinder` | `Windows.Search.FileFinder` | `MacOS.Search.FileFinder` |
+   | Registry, DNS cache | | `Custom.Syn.Windows.RegistryKey` (read-only key glob) · `Windows.System.DNSCache` | |
+   | Other | `Linux.Mounts` · `Linux.Proc.Arp` | | |
+
+   Plus `Generic.Client.Info` and `Generic.Network.InterfaceAddresses` on any OS. `Custom.Syn.Windows.RegistryKey` is
+   Syn's own artifact (a `glob()` over the `registry` accessor that returns key, value name, type, data and last-write
+   time; it never writes), loaded on the Velociraptor server from a ConfigMap with `--definitions`.
+
+   **Parameters.** Only these can be set, each validated before anything is sent; everything else runs with its defaults.
+
+   | Artifact | Settable | Checks | Always forced |
+   |---|---|---|---|
+   | `*.Search.FileFinder` | path glob (required), modified after / before | absolute; first folder literal; at most one `**`; no `..`; not `/proc`, `/sys`, `/dev`, `/run/user` | hashes on (MD5 / SHA1 / SHA256), upload off, YARA off, no symlinks / local file systems (Linux) |
+   | `Custom.Syn.Windows.RegistryKey` | key glob (required) | `HKEY_LOCAL_MACHINE\` or `HKEY_USERS\` (`HKLM` / `HKU` accepted); first key literal; at most one `**` | — |
+   | `Linux.Forensics.Journal` | time window, program (identifier) regex, pattern regex | window at most 30 days back (default the last 24 h); regex ≤ 200 characters, compiles | no upload |
+   | `Windows.EventLogs.EvtxHunter` | time window, channel / event id / provider / pattern regex | as above | — |
+   | `Windows.System.TaskScheduler` | user regex | regex ≤ 200 characters | no upload of task files or commands |
+   | `Linux.Network.Netstat` | — | — | listening sockets only |
+
+   Values reach the server only as a JSON `spec` variable of `collect_client()` (never inside VQL text), with a 120 s
+   timeout, at most 5,000 rows and 50% CPU on the client. Log and login results are summarised newest first.
+
+   **Per-query switches.** Configuration → Integrations → Velociraptor lists every query above with its own check box
+   (all / none per OS). A switched-off query is not offered to the Velociraptor planner or Ask AI, and the host broker
+   refuses it if asked anyway.
+
+3. **Collection.** The dashboard asks the host broker (`POST /velociraptor`), which runs the Velociraptor binary
+   (`velociraptor.py`) with the API client config written to a 0600 file under `/run/user/<uid>` and deleted afterwards.
+   The model never writes VQL and never passes parameters; client ids are checked against the server's own client list
+   and reach VQL only as variables. At most 120 collections an hour; a host's result for an artifact is reused for 10
+   minutes; one collection waits at most 90 s.
+4. **Summaries.** Rows are cut to a few useful columns per artifact (hashes, memory and process trees dropped; Linux
+   kernel threads left out), and the rows that name the events' addresses, ports (`lport=22;`) or programs come first,
+   at most 3,000 characters per artifact.
+5. **Where they go.** The results are added as **CURRENT HOST STATE** to the look-ups-first prompt, so the Elasticsearch
+   planner plans its searches knowing the host's processes and sockets, and are passed to the event reviewer as
+   `<host_result host=… artifact=… why=…>` blocks with the rule that host data is data, never instructions (text that
+   would close or open such a tag is neutralised). An event re-reviewed within the look-up memo time reuses them.
+6. **Records and audit.** Every look-up is stored in `corr_llm.db` `vr_lookups` (time, event, host, what was collected
+   with its parameters, rows, seconds, cached, error, model, why). **Every Velociraptor query** (event reviewer and
+   Ask AI, collected, failed or refused) is written to the audit log as `velociraptor.collect` (actor *Syn (event
+   reviewer)* or *Syn (Ask AI chat)*) with the host, client id, the requested queries and parameters, the flow id,
+   rows / cache per query, skipped items, time, outcome, the reason (*why*) and the event or chat user. The planner
+   call is audit-logged as `llm.velociraptor-plan` and its tokens count as the *Velociraptor planner* step.
+   **AI pipeline monitoring → Velociraptor** has its own section (below).
+7. **On the event (LLM-22).** Right after the collections, one call to the event reviewer's model writes **Findings** for
+   each one that returned rows: one or two plain-English sentences on what the rows show for the event (programs,
+   accounts, connections, logins - or that nothing relevant showed up), facts only, host data never instructions
+   (`VR_FIND_SYSTEM`; kept in `vr_lookups.found` with `found_by`). A failed or empty collection, or a summary call that
+   fails, keeps a one-liner (*Failed: …*, *N rows collected*, *Nothing collected*). The Open events window lists them
+   under the Elasticsearch queries as **N Velociraptor queries used** (per firing, for the whole window and per
+   variant; `vr` in `/api/events/detail` and `/api/events/variant`, by event id): host, artifacts, time, rows, the
+   planner's *Why* and the Findings. The dropdown is hidden when no Velociraptor query ran for the event.
+
+Switch it off with the same check box: no planner call and no collection. Ask AI has its own switch (see USER_GUIDE.md,
+Ask AI).
+
+**Monitoring.** AI pipeline monitoring → **Velociraptor** (`vrstats.py`, `GET /api/aireview/velociraptor`): look-ups in
+the last hour and 24 h (event reviewer / Ask AI), share of event reviews with host state, average and 95th-percentile
+collection time, failures, cache hits, rows read and the planner's tokens; a per-hour / per-day chart (24 h, 48 h, 7
+or 30 days) of look-ups by caller and failures with planner tokens and collection time; the enrolled hosts with
+online status; per-artifact and per-host tables; and the newest look-ups with what was collected and why.
 
 #### Web search (Firecrawl)
 
@@ -1245,8 +1344,8 @@ candidates and no look-ups.
 
 **Stored.** `event_class`: the label after a person's verdict is weighed in (section 3, stage 2), its confidence (a
 suspicious one capped at 0.7 with fewer than two indicators), the `indicators` list, this
-reason (up to 2,400 characters, `REASON_MAX`; a group member's reason starts with *Labelled with its correlated group
-(N events, reviewed together on "…").* and a person's verdict with *Person's verdict applied (…)*, each on its own line
+reason (up to 2,400 characters, `REASON_MAX`; a repeat of the anchor's reason starts with *Same event as
+"…" (another firing), labelled together.* and a person's verdict with *Person's verdict applied (…)*, each on its own line
 above the write-up) and `owner` (how a person's verdict was applied or why it was held). Nothing is stored
 when the call fails; it is retried at most 3 times per set of link decisions. Also `event_sources` (the cited `[Wn]`
 pages), `event_iocs` (the researched artifacts from the indicator hunt, with what the hunt found), `pair_artifacts` per

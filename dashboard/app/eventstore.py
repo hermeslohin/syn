@@ -514,7 +514,7 @@ def detail(eid):
             ts = [(a, b) for a, b in ts if a]
             x["span"] = [min(a for a, _ in ts), max(b for _, b in ts)] if ts else None
     return {"fires": fires, "fires_since": since, "occurrences": occ[:500], "n_occurrences": len(occ), "by_event": by, "events": ev,
-            "decisions": DI,
+            "decisions": DI, "vr": corr_llm.vr_view(fe),
             "inputs_since": corr_llm.decision_inputs_since()}
 
 
@@ -563,7 +563,7 @@ def variant_detail(eid):
         print(f"variant_detail research: {e}", file=sys.stderr)
     rows = [r for r in _c().execute("SELECT eid, label, first_seen, last_seen, n, et0, et1 FROM events WHERE eid=?", (eid,))]
     return {"eid": eid, "event": dict(rows[0]) if rows else None, "class": cl, "web": web, "es": es, "note": note,
-            "by_event": {eid: by}, "decisions": {eid: DI.get(eid, [])}, "events": ev}
+            "by_event": {eid: by}, "decisions": {eid: DI.get(eid, [])}, "events": ev, "vr": corr_llm.vr_view([eid])}
 
 
 def one(cands):

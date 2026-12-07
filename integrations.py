@@ -37,6 +37,7 @@ OPENCTI_DEFAULTS = {"enabled": False, "ca_pem": "", "pull": True, "min_score": 5
 OPENCTI_SEVS = ("urgent", "high", "medium", "low")
 # Kubernetes API (kube_api.py): read-only ServiceAccount token for the CIS benchmark (kube_cis.py) and the map (kube_map.py).
 KUBE_DEFAULTS = {"enabled": False, "cis": True}
+VR_DEFAULTS = {"enabled": False}
 OPENCTI_STATE = os.path.join(os.environ.get("STATE_DIR") or ("/state" if os.path.isdir("/state") else os.path.join(_HERE, "dashboard", "state")),
                              "opencti_sync.json")  # a docs-table document (store.DOC_FILES), never a file
 
@@ -153,6 +154,48 @@ def opencti():
     return o
 
 
+def velociraptor():
+    """Effective Velociraptor settings {enabled, api_config (API client YAML with its certificate and key), endpoint, usable}."""
+    v = {**VR_DEFAULTS, **(load().get("velociraptor") or {})}
+    v["api_config"] = v.get("api_config") or ""
+    v["endpoint"] = _vr_endpoint(v["api_config"])
+    v["usable"] = bool(v["enabled"] and v["api_config"])
+    v["disabled"] = [str(x) for x in (v.get("disabled") or []) if isinstance(x, str)]
+    return v
+
+
+_VR_EP = re.compile(r"^api_connection_string:\s*['\"]?([A-Za-z0-9.-]{1,253}:\d{1,5})['\"]?\s*$", re.M)
+
+
+def _vr_endpoint(cfg):
+    m = _VR_EP.search(cfg or "")
+    return m.group(1) if m else ""
+
+
+def _vr_catalog():
+    """Every query Velociraptor look-ups can run, for the per-query switches: [{name, what, os, params}]."""
+    try:
+        import velociraptor as vr
+        return [{"name": n, "what": a[0], "os": a[1], "params": sorted(vr.PARAMS.get(n, {}))} for n, a in vr.ARTIFACTS.items()]
+    except Exception:  # noqa: BLE001 - the card still shows
+        return []
+
+
+def _clean_vr_config(v):
+    """A Velociraptor API client config (velociraptor config api_client --name syn --role investigator out.yaml): YAML with
+    ca_certificate, client_cert, client_private_key and api_connection_string host:port."""
+    v = str(v or "").replace("\r\n", "\n").strip()
+    if len(v) > 20000:
+        raise ValueError("Velociraptor API config is too long")
+    need = ("ca_certificate:", "client_cert:", "client_private_key:", "-----BEGIN CERTIFICATE-----", "PRIVATE KEY-----")
+    if not all(n in v for n in need) or not _vr_endpoint(v):
+        raise ValueError("paste the whole API client config file (velociraptor config api_client ...): it needs ca_certificate, "
+                         "client_cert, client_private_key and api_connection_string host:port")
+    if any(ord(ch) < 9 or 13 < ord(ch) < 32 for ch in v):
+        raise ValueError("Velociraptor API config contains control characters")
+    return v + "\n"
+
+
 KUBE_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
 
 
@@ -241,6 +284,11 @@ def public():
         "kubernetes": {"clusters": [{"name": kb["name"], "enabled": kb["enabled"], "cis": kb["cis"], "url": kb["url"], "ca_set": bool(kb["ca_pem"]),
                                      "key_set": bool(kb["api_key"]), "key_hint": _mask(kb["api_key"]),
                                      "updated_by": kb.get("updated_by"), "updated_at": kb.get("updated_at")} for kb in kube_clusters()]},
+        "velociraptor": (lambda v: {"enabled": v["enabled"], "endpoint": v["endpoint"], "key_set": bool(v["api_config"]),
+                                    "disabled": v["disabled"], "artifacts": _vr_catalog(),
+                                    "key_hint": ("API client config saved" + (f" ({v['endpoint']})" if v["endpoint"] else "")) if v["api_config"] else "",
+                                    "updated_by": (d.get("velociraptor") or {}).get("updated_by"),
+                                    "updated_at": (d.get("velociraptor") or {}).get("updated_at")})(velociraptor()),
         "opencti": {
             **{k: oc[k] for k in OPENCTI_DEFAULTS if k != "ca_pem"}, "url": oc["url"], "ca_set": bool(oc.get("ca_pem")),
             "key_set": bool(oc["api_key"]), "key_hint": _mask(oc["api_key"]), "sevs": list(OPENCTI_SEVS),
@@ -403,6 +451,25 @@ def candidate(section, body):
         else:
             cls[name] = {**cls.get(name, {}), **_kube_candidate(cls.get(name, {}), body)}
         return {"clusters": cls, "_cluster": name}
+    if section == "velociraptor":  # api_key = the API client config (write-only, like a key)
+        new = {"enabled": bool(body["enabled"]) if "enabled" in body else bool(cur.get("enabled"))}
+        if body.get("clear_key"):
+            new["api_config"] = ""
+        elif str(body.get("api_key") or "").strip():
+            new["api_config"] = _clean_vr_config(body["api_key"])
+        else:
+            new["api_config"] = cur.get("api_config") or ""
+        if new["enabled"] and not new["api_config"]:
+            raise ValueError("paste the Velociraptor API client config before enabling it")
+        if "disabled" in body:  # per-query switches: names of the artifacts that may NOT be collected
+            known = {a["name"] for a in _vr_catalog()}
+            d = body["disabled"]
+            if not isinstance(d, list) or any(not isinstance(x, str) or x not in known for x in d):
+                raise ValueError("disabled: a list of known Velociraptor query names")
+            new["disabled"] = sorted(set(d))
+        else:
+            new["disabled"] = list(cur.get("disabled") or [])
+        return {**cur, **new}
     if section == "opencti":
         new = _opencti_candidate(cur, body)
         k = _clean_key(body.get("api_key"))
@@ -441,7 +508,7 @@ def candidate(section, body):
 
 
 def save(section, body, user):
-    if section not in ("elasticsearch", "unifi", "audit", "web", "opencti", "feeds", "kubernetes"):
+    if section not in ("elasticsearch", "unifi", "audit", "web", "opencti", "feeds", "kubernetes", "velociraptor"):
         raise ValueError("unknown integration")
     d = load()
     c = candidate(section, body)
@@ -569,6 +636,19 @@ def test(section, body):
             return {"ok": True, **opencti.Client({**OPENCTI_DEFAULTS, **c}).check()}
         except Exception as e:  # noqa: BLE001
             return {"ok": False, "url": c["url"], "error": opencti.err_text(e)}
+    if section == "velociraptor":  # the binary and the API run on the host: the dashboard asks the host broker
+        if not c.get("api_config"):
+            return {"ok": False, "error": "paste the Velociraptor API client config to test"}
+        try:
+            if os.environ.get("NETMON_BROKER_URL"):  # inside the dashboard container
+                import corr_llm
+                r = corr_llm.broker("/velociraptor", {"action": "test", "api_config": c["api_config"]}, timeout=90)
+            else:
+                import velociraptor as vr
+                r = vr.test(c["api_config"])
+            return {**r, "url": _vr_endpoint(c["api_config"])}
+        except Exception as e:  # noqa: BLE001 - shown on the card
+            return {"ok": False, "url": _vr_endpoint(c["api_config"]), "error": str(e)[:300]}
     raise ValueError("unknown integration")
 
 

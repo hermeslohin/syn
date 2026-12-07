@@ -25,17 +25,18 @@ what a role can't use. Hiding a button is never the protection.
 | Approve / reject User notes so the AI may read them | ✓ | ✓ | ✗ |
 | Accept / reject host, endpoint, Internet IP and DNS notes (accepted = authoritative for the AI, rejected = never sent to it) | ✓ | ✓ | ✗ |
 | Ask AI tool options: Elasticsearch (default on) and web research (default off) | ✓ | ✓ | fixed at Elasticsearch on, web off |
+| Ask AI Velociraptor host look-ups (only when an admin switched them on) | ✓ | ✓ | ✗ (no chat) |
 | Ask AI (chat) | ✓ (and can pick the model per message) | ✓ (the configured chat model) | ✗ |
 | Choose own alert devices (Alerts → Notification settings) | ✓ | ✓ | ✗ (an admin assigns them) |
 | Mark alerts read | shared 🔔 for everyone | shared 🔔 for everyone | private marker, doesn't change anyone else's 🔔 |
 | AI pipeline configuration > Review limits: skip event-type pairs, set the event reviewer's time window, switch event classification, cap links per event, discard old verdicts | ✓ | ✓ | ✗ |
 | 🚫 Suppress findings, IDS signatures, segmentation flows and alerts; remove legacy alert mute rules (Alerts page) | ✓ | ✓ | ✗ |
 | Add / delete users, reset passwords, change roles, assign devices | ✓ | ✗ | ✗ |
-| Integrations (Elasticsearch, UniFi, web search): view and change | ✓ | ✗ | ✗ |
+| Integrations (Elasticsearch, UniFi, web search, OpenCTI, Kubernetes, Velociraptor and its per-query switches): view and change | ✓ | ✗ | ✗ |
 | Audit log (More → Audit log): read, set its Elasticsearch key | ✓ | ✗ | ✗ |
 | Model training (Settings ▸ Model training `#/training`, `/api/training`, the summary on Configuration; read from `state/training.db`, written by the training collector on the host) | ✓ | ✗ | ✗ |
 | Auto-close settings, review-job schedule, "Run now" / Pause, event research limits, reopen auto-closed | ✓ | ✗ | ✗ |
-| AI providers and API keys, AI models (event reviewer / review job, event research, chat), Elasticsearch-search switches (event reviewer, event research and Ask AI), notes per event | ✓ | ✗ | ✗ |
+| AI providers and API keys, AI models (event reviewer / review job, event research, chat), Elasticsearch-search switches (event reviewer, event research and Ask AI), Velociraptor host look-ups (event reviewer, Ask AI) and the Velociraptor planner model, notes per event | ✓ | ✗ | ✗ |
 
 **"Settings"**, which a defender can't change, means anything that changes how Syn runs or who can use it: users,
 roles, device assignments, integrations, auto-close, schedules, limits, AI providers and AI models. Analyst work, such as checking items

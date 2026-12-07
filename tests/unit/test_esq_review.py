@@ -91,6 +91,29 @@ class Translate(unittest.TestCase):
                 esqreview.translate("a", "x", "admin")
         shutil.rmtree(d)
 
+    def test_translate_uses_planner_then_reviewer(self):
+        """The plain-English request is written by the Elasticsearch planner, else the event reviewer's model; there is no
+        separate search writer setting and no Claude app path.
+        REQ: LLM-12"""
+        import corr_llm
+        d = tempfile.mkdtemp()
+        with mock.patch.object(esqreview, "DB", os.path.join(d, "e.db")):
+            with esqreview._db() as c:
+                c.execute("INSERT INTO items (id, ord, anchor, label, prompt, plans, hermes) VALUES ('a', 1, 1, 'L', 'EVENT TEXT', '[]', '')")
+            ans = json.dumps({"queries": [{"source": "endpoint", "match": {"host_name": "h"}, "why": "w"}], "web": []})
+            planner, reviewer = {"provider": "api:p", "model": "syn-esquery-12b"}, {"provider": "api:r", "model": "qwen"}
+            with mock.patch.object(corr_llm, "config", return_value={"correlation": reviewer}), \
+                    mock.patch.object(corr_llm, "broker") as br, mock.patch.object(corr_llm, "_complete", return_value=(ans, {}, 0.1)) as cm:
+                with mock.patch.object(corr_llm, "es_planner_target", return_value=planner):
+                    self.assertEqual(esqreview.translate("a", "the process that made this change")["model"], "syn-esquery-12b")
+                self.assertEqual(cm.call_args[0][0], planner)
+                with mock.patch.object(corr_llm, "es_planner_target", return_value=None):
+                    self.assertEqual(esqreview.translate("a", "the process that made this change")["model"], "qwen")
+                self.assertEqual(cm.call_args[0][0], reviewer)
+                br.assert_not_called()
+        self.assertFalse(hasattr(corr_llm, "set_es_writer"))
+        shutil.rmtree(d)
+
 
 class Ui(unittest.TestCase):
     def test_autosave(self):
@@ -104,7 +127,7 @@ class Routes(unittest.TestCase):
     def test_admin_only(self):
         """REQ: LLM-12"""
         s = open(SERVER).read()
-        self.assertIn('"/api/esqreview")', s)  # ADMIN_POST
+        self.assertIn('"/api/esqreview", ', s)  # ADMIN_POST
         i = s.index('if path == "/api/esqreview":')
         self.assertIn("if not admin:", s[i:i + 200])
         i = s.index('if path in ("/esqreview", "/esqreview/"):')

@@ -199,7 +199,7 @@ reqs = [
     ("ai", "Event reviewer", "local server or API", ["OpenAI Chat Completions or", "  Anthropic Messages API", "local: json_schema structured", "  output · temperature 0 · /v1/models", "tool calling (review job)", "instruct model · ctx >= 32k", "fast: called continuously"]),
     ("ai", "Research · Ask AI", "API or local", ["same APIs + tool / function", "  calling (OpenAI Responses ok)", "reasoning-capable model", "  for event research", "ctx >= 128k recommended", "$ + token caps per run / day"]),
     ("ai", "Decision model", "loopback only", ["System One decision API:", "  POST /v1/systemone", "  GET /health", "server must compute logits", "clef 27B ~17 GB · flash ~6 GB", "ctx >= 8k per slot", "batch >= 4096 tokens"]),
-    ("db", "Data sources", "read-only", ["Elasticsearch 8.x REST _search", "key: read on logs-*", "audit key: create_doc + read", "  on logs-syn", "Suricata EVE + Zeek logs", "Elastic Agent: Defend, osquery", "opt: UniFi API · OpenCTI token", "opt: k8s read-only SA token"]),
+    ("db", "Data sources", "read-only", ["Elasticsearch 8.x REST _search", "key: read on logs-*", "audit key: create_doc + read", "  on logs-syn", "Suricata EVE + Zeek logs", "Elastic Agent: Defend, osquery", "opt: UniFi API · OpenCTI token", "opt: k8s read-only SA token", "opt: Velociraptor API (host state)"]),
     ("back", "Monitoring host", "runs Syn", ["Linux · systemd user units", "Python 3.10+ (stdlib only)", "Docker / OCI for the dashboard", "GPU / unified memory only", "  for local models", "HTTPS out to enabled services", "browsers: HTTPS + Web Push"]),
 ]
 cw, gap = 244, 10

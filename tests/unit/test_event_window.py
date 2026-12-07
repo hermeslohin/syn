@@ -272,7 +272,8 @@ class TestGroupReview(unittest.TestCase):
         return dict(corr_llm._db().execute("SELECT eid, label FROM event_class"))
 
     def test_waits_for_settle_then_one_call_for_the_group(self):
-        """A group is labelled once, after its newest event is one window + ingest slack old: one call, every member labelled.
+        """A group is labelled once, after its newest event is one window + ingest slack old: one group call, then each other
+        member's own review (LLM-14), every member labelled.
         REQ: EVW-04"""
         now = 1_800_000_000
         base = {"events": {"a": _ev("ssh failures", now - 400), "b": _ev("ssh login", now - 300), "c": _ev("sudo use", now - 200)},
@@ -286,14 +287,14 @@ class TestGroupReview(unittest.TestCase):
         self.assertEqual(P["a"]["pending"]["n"], 3)
         later = now - 200 + corr_llm.settle_s() + 1
         self.assertEqual(corr_llm.event_pass(base, now=later), 1)
-        self.assertEqual(len(self.calls), 1)
-        self.assertEqual(len(self.calls[0][1]), 2)  # the other two members came with the one call
+        self.assertEqual(len(self.calls), 3)  # the group call, then b and c each on their own
+        self.assertEqual(len(self.calls[0][1]), 2)  # the other two members came with the group call
         self.assertEqual(self.labels(), {"a": "benign", "b": "benign", "c": "benign"})
         self.assertEqual(corr_llm.classes(["a"], pending=True)["a"].get("pending"), None)
         self.assertEqual(corr_llm.event_pass(base, now=later + 60), 0)  # no re-label on later passes
-        self.assertEqual(len(self.calls), 1)
-        row = corr_llm._db().execute("SELECT members, kind FROM review_events").fetchone()
-        self.assertEqual(row, (3, "group"))
+        self.assertEqual(len(self.calls), 3)
+        rows = corr_llm._db().execute("SELECT members, kind FROM review_events ORDER BY rowid").fetchall()
+        self.assertEqual(rows, [(3, "group"), (1, "member"), (1, "member")])
 
     def test_undecided_link_keeps_group_pending(self):
         """A group with an undecided link is not reviewed even after its settle time, and says links are deciding.
@@ -324,7 +325,7 @@ class TestGroupReview(unittest.TestCase):
         self.assertTrue(P["a"]["pending"]["rereview"])
         self.assertEqual(P["d"]["label"], "pending")
         self.assertEqual(corr_llm.event_pass(base, now=now - 60 + corr_llm.settle_s() + 1), 1)
-        self.assertEqual(len(self.calls), 2)
+        self.assertEqual(len(self.calls), 4)  # a + b, then the anchor again + d's own review (b's own verdict stands)
         self.assertEqual(self.labels(), {"a": "benign", "b": "benign", "d": "benign"})
 
     def test_listed_domains_reviewed_apart(self):
@@ -343,7 +344,7 @@ class TestGroupReview(unittest.TestCase):
             G = sorted(sorted(g["members"]) for g in corr_llm.groups_of(base))
             self.assertEqual(G, [["cdn", "spike"], ["ipa", "ipb"]])
             self.assertEqual(corr_llm.event_pass(base, now=now), 2)
-            self.assertEqual(len(self.calls), 2)  # one review per domain
+            self.assertEqual(len(self.calls), 4)  # one group review per domain, plus each other member's own
             for anchor, cands in self.calls:  # no call carries the other domain's events
                 labels = {anchor, *cands}
                 self.assertFalse({"ipa", "ipb"} & labels and "cdn" in labels)
@@ -367,7 +368,7 @@ class TestGroupReview(unittest.TestCase):
         self.assertTrue(corr_llm.classes(["a"], pending=True)["a"]["pending"])
         self.assertEqual(corr_llm.event_pass(base, now=now - 20 + corr_llm.settle_s() + 1), 1)
         self.assertEqual(self.labels(), {"a": "benign", "b": "benign"})
-        self.assertEqual([k for (k,) in corr_llm._db().execute("SELECT kind FROM review_events ORDER BY ts, rowid")], ["fast", "group"])
+        self.assertEqual([k for (k,) in corr_llm._db().execute("SELECT kind FROM review_events ORDER BY ts, rowid")], ["fast", "group", "member"])
 
     def test_waits_for_a_pull_after_newest_plus_window(self):
         """A group whose settle time passed is still pending until an Elasticsearch pull committed arrivals past newest + one window.
@@ -403,7 +404,7 @@ class TestGroupReview(unittest.TestCase):
         self.assertEqual(self.labels(), {"a": "benign", "b": "benign", "late": "benign"})
         for k in range(3):
             self.assertEqual(corr_llm.event_pass(base, now=later + 60 * (k + 1)), 0)
-        self.assertEqual(len(self.calls), 2)
+        self.assertEqual(len(self.calls), 4)  # a + b; then the anchor again + the late event's own review
 
     def test_alert_verdict_pending(self):
         """Pages show Pending review (filterable) for an event whose group has not settled, never a blank or Not reviewed.

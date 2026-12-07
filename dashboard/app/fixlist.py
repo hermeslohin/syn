@@ -176,16 +176,79 @@ ORDER BY st.first_snap, st.first_pos
 """
 
 
+_QH = """
+WITH h AS (SELECT key, MIN(sid) first_snap, MAX(sid) last_snap, COUNT(*) occ FROM fix_item GROUP BY key)
+SELECT h.key, h.first_snap, h.last_snap, h.occ, fp.pos first_pos,
+       li.severity, li.category, li.title, li.ip, li.host, li.target, li.fix, li.evidence, li.dev, li.source
+FROM h JOIN fix_item li ON li.key = h.key AND li.sid = h.last_snap
+       JOIN fix_item fp ON fp.key = h.key AND fp.sid = h.first_snap
+ORDER BY h.first_snap, fp.pos
+"""
+
+
+def _rows_fast(c):
+    """The rows of _Q, computed without its key x run cross join (which grew to millions of EXISTS probes, ~13 s at 8,000
+    runs): the "able" runs of a key are the full runs that had its source from its first occurrence on (a sorted list per
+    source, counted with bisect) plus the not-full runs that had its source and raised it themselves. Same result as _Q."""
+    import bisect
+    runs = c.execute("SELECT sid, generated, full FROM fix_run").fetchall()
+    gen = {r[0]: r[1] for r in runs}
+    latest = max(gen) if gen else None
+    nonfull = {r[0] for r in runs if not r[2]}
+    full_src, nf_src = {}, {}  # source -> sorted sids of full runs that had it; not-full run -> its sources
+    for sid, src in c.execute("SELECT sid, source FROM fix_run_source ORDER BY sid"):
+        if sid not in gen:
+            continue
+        if sid in nonfull:
+            nf_src.setdefault(sid, set()).add(src)
+        else:
+            full_src.setdefault(src, []).append(sid)
+    cur = c.execute(_QH)
+    cols = [d[0] for d in cur.description]
+    hl = [dict(zip(cols, row)) for row in cur.fetchall()]
+    ksrc = {r["key"]: r["source"] for r in hl}
+    nf_occ = {}  # key -> [count, newest] of the not-full runs that had its source and raised it
+    if nonfull:  # one plain scan of the covering index: a join to fix_run here costs a primary-key probe per row (~6 s)
+        for key, sid in c.execute("SELECT key, sid FROM fix_item"):
+            if sid in nonfull and ksrc.get(key) in nf_src.get(sid, ()):
+                a = nf_occ.get(key)
+                if a is None:
+                    nf_occ[key] = [1, sid]
+                else:
+                    a[0] += 1
+                    if sid > a[1]:
+                        a[1] = sid
+    has_item = lambda sid, key: c.execute("SELECT 1 FROM fix_item WHERE sid = ? AND key = ?", (sid, key)).fetchone() is not None  # noqa: E731
+    has_dev = lambda sid, dev: c.execute("SELECT 1 FROM fix_run_device WHERE sid = ? AND dev = ?", (sid, dev)).fetchone() is not None  # noqa: E731
+    out = []
+    for r in hl:
+        key, src, first, last = r["key"], r["source"], r["first_snap"], r["last_snap"]
+        fl = full_src.get(src, [])
+        i0 = bisect.bisect_left(fl, first)
+        nfc, nfmax = nf_occ.get(key, (0, None))  # every occurrence is >= first and <= last
+        checked = len(fl) - i0 + nfc
+        cands = ([fl[-1]] if i0 < len(fl) else []) + ([nfmax] if nfmax is not None else [])
+        last_able = max(cands) if cands else None
+        gone = last_able is not None and not has_item(last_able, key)
+        dev_seen = last_able is not None and has_dev(last_able, r["dev"])
+        unseen = gone and r["dev"] != "" and not dev_seen
+        status = ("open (device not seen)" if unseen else "fixed" if gone else "open" if last == latest else "open (not re-checked)")
+        fixed_at = None
+        if gone and not unseen:  # first able run after the last occurrence: only a full run can be (none raised it later)
+            j = bisect.bisect_right(fl, last)
+            fixed_at = gen.get(fl[j]) if j < len(fl) else gen.get(last_able)
+        r.update(checked=checked, first_seen=gen.get(first), last_seen=gen.get(last), status=status, fixed_at=fixed_at)
+        out.append(r)
+    return out
+
+
 def track(c=None, min_occ=2):
     """The Fix list: {latest, snapshots, min_occurrences, open, fixed} (open by severity, occurrences, title; fixed newest first)."""
     c = c or conn()
     with _lock:
         latest, n = c.execute("SELECT MAX(sid), COUNT(*) FROM fix_run").fetchone()
         open_, fixed = [], []
-        cur = c.execute(_Q)
-        cols = [d[0] for d in cur.description]
-        for row in cur:
-            r = dict(zip(cols, row))
+        for r in _rows_fast(c):
             h = {f: r.get(f) for f in FIELDS}
             h.update(first_seen=r["first_seen"], first_snap=r["first_snap"], occurrences=r["occ"], last_seen=r["last_seen"],
                      last_snap=r["last_snap"], checked=r["checked"], status=r["status"])
