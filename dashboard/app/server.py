@@ -1244,7 +1244,8 @@ class H(BaseHTTPRequestHandler):
             emit("start", {})
             _priv = auth.role_of(user) in ("admin", "defender")  # only admins / network defenders may choose; others get the defaults (Elasticsearch on, web off)
             chat.stream(user, cid, text, emit, body.get("context"), chat_model, rec,
-                        es=bool(body.get("es", True)) if _priv else True, web=bool(body.get("web", False)) if _priv else False)
+                        es=bool(body.get("es", True)) if _priv else True, web=bool(body.get("web", False)) if _priv else False,
+                        vr=bool(body.get("vr", True)) if _priv else False)
         except (BrokenPipeError, ConnectionResetError):
             print(f"chat: {user} disconnected mid-answer", file=sys.stderr)
             rec.update(status="disconnected", error="browser disconnected mid-answer")

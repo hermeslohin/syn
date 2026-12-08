@@ -34,6 +34,7 @@ CLIENT_ID = re.compile(r"^C\.[0-9a-f]{16}$")
 FLOW_ID = re.compile(r"^F\.[0-9A-Z]{8,20}$")
 CLIENTS_TTL = 600        # client list (host names, addresses) cached 10 min
 RESULT_TTL = 600         # the same host + artifact within 10 min is answered from the cache
+TTL_SHORT = {"Custom.Syn.Linux.LoggedInUsers": 60, "Custom.Syn.Windows.LoggedInUsers": 60}  # "right now" answers: at most a minute old
 WAIT_S = 140             # longest wait for one collection (the client gives up at 120 s)
 TEXT_CAP = 3000          # characters of text per artifact handed to the models
 MAX_ARTS = 4             # artifacts per host per event
@@ -51,6 +52,8 @@ ARTIFACTS = {
                                       ["Laddr", "Lport", "Raddr", "Rport", "Status", "Pid", "ProcInfo.Name", "ProcInfo.Username", "ProcInfo.CommandLine"]),
     "Linux.Network.Netstat": ("listening ports only (TCP / UDP, IPv4 / IPv6) with the owning process", "linux", ["TCP4", "TCP6", "UDP4", "UDP6"],
                               ["LocalAddr", "LocalPort", "State", "ProcessInfo.Pid", "ProcessInfo.CommandLine", "uid"]),
+    "Custom.Syn.Linux.LoggedInUsers": ("who is logged in right now: live sessions (utmp + SSH processes) with user, terminal, "
+                                       "from where, since when", "linux", None, ["User", "Terminal", "FromHost", "FromIP", "Since", "Pid", "Source"]),
     "Linux.Sys.Users": ("local accounts (passwd): user, uid, home, shell", "linux", None, ["User", "Uid", "Gid", "Homedir", "Shell"]),
     "Linux.Users.InteractiveUsers": ("accounts that can log in interactively", "linux", None, ["User", "Uid", "Homedir", "Shell"]),
     "Linux.Sys.LastUserLogin": ("logins recorded in wtmp: user, from where, terminal (newest first)", "linux", None,
@@ -75,6 +78,8 @@ ARTIFACTS = {
                                 ["Pid", "Name", "Family", "Type", "Status", "Laddr.IP", "Laddr.Port", "Raddr.IP", "Raddr.Port", "Timestamp"]),
     "Windows.Network.ListeningPorts": ("listening ports with the owning process", "windows", None, None),
     "Windows.System.DNSCache": ("the Windows DNS client cache: names this host resolved recently and their answers", "windows", None, None),
+    "Custom.Syn.Windows.LoggedInUsers": ("who is logged in right now: interactive desktop sessions (console / RDP) with user and since when",
+                                         "windows", None, ["User", "Since", "Pid", "Source"]),
     "Windows.Sys.Users": ("local accounts", "windows", None, None),
     "Windows.System.Services": ("services", "windows", None, ["Name", "DisplayName", "State", "StartMode", "PathName", "UserAccount"]),
     "Windows.Sys.StartupItems": ("programs started at boot / logon (Run keys, startup folders)", "windows", None, None),
@@ -293,6 +298,26 @@ def catalog(os_name=None):
         out.append({"name": n, "what": ARTIFACTS[n][0],
                     "params": {k: ("REQUIRED " if REQUIRED.get(n) == k else "") + PARAM_HELP[t] for k, t in ps.items()}})
     return out
+
+
+_SHORT = {"regex": "regex", "path": "path glob", "winpath": "path glob", "regkey": "key glob", "ftime": "time", "time": "time", "autoruns_cats": "categories"}
+# Artifacts that return long lists: the planner must narrow them (host-side *Regex / glob / categories, else RowMatch)
+LONG = {"Linux.Sys.Pslist", "Linux.Network.NetstatEnriched", "Linux.Network.Netstat", "Linux.Sys.Services", "Linux.Sys.Crontab",
+        "Linux.Sysinternals.Autoruns", "Linux.Forensics.Journal", "Linux.Sys.LastUserLogin", "Linux.Syslog.SSHLogin", "Linux.Sys.Users",
+        "Windows.System.Pslist", "Windows.Network.Netstat", "Windows.Network.ListeningPorts", "Windows.System.DNSCache",
+        "Windows.System.Services", "Windows.Sys.StartupItems", "Windows.System.TaskScheduler", "Windows.Sysinternals.Autoruns",
+        "Windows.EventLogs.EvtxHunter", "MacOS.Sys.Pslist", "MacOS.Network.Netstat", "MacOS.System.Users"}
+
+
+def catalog_brief(os_name):
+    """Compact catalog for the planner prompt: one short line per artifact, host-side params with a one-word type
+    (RowMatch / RowExclude, which every artifact takes, are explained once in the prompt). LONG ones are marked."""
+    lines = []
+    for n in artifacts_for(os_name):
+        ps = PARAMS.get(n, {})
+        p = " [" + ", ".join(("*" if REQUIRED.get(n) == k else "") + f"{k}:{_SHORT.get(t, t)}" for k, t in ps.items()) + "]" if ps else ""
+        lines.append(f'{n}{" (LONG)" if n in LONG else ""} - {ARTIFACTS[n][0]}{p}')
+    return lines
 
 
 def catalog_text(os_name):
@@ -524,7 +549,7 @@ def collect(client_id, artifacts, focus=None, wait=WAIT_S):
     with _lock:
         for n, p in reqs:
             hit = _results.get((client_id, n, json.dumps(p, sort_keys=True)))
-            if hit and time.time() - hit[0] < RESULT_TTL:  # cached rows, filtered for this request
+            if hit and time.time() - hit[0] < TTL_SHORT.get(n, RESULT_TTL):  # cached rows, filtered for this request
                 e = hit[1]
                 results.append({"artifact": n, "params": caller.get(n) or {}, "rows": len(e["_rows"]),
                                 "text": summarize(n, e["_rows"], focus, filters=filt.get(n)), "cached": True})

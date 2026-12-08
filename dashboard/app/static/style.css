@@ -536,6 +536,7 @@ html,body,.rel-pop,.rel-pop *{-webkit-text-size-adjust:100%;text-size-adjust:100
 .chat-opts{display:flex;gap:16px;flex-wrap:wrap;align-items:center;padding:6px 14px;margin:0}
 .chat-opts label{display:inline-flex;gap:6px;align-items:center;cursor:pointer;white-space:nowrap}
 .askdlg .chat-opts{padding:6px 0}
+.chat-opts .vr-ico{height:1.5em;width:auto;vertical-align:middle}
 .chatopt-slot:not(:empty){border-bottom:1px solid var(--border)}
 
 .kb-hrev{font-size:11px;padding:1px 6px;margin-left:4px}

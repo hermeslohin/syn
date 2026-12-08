@@ -696,8 +696,8 @@ window.chatCanOpt = () => ["admin", "defender"].includes(S.me?.role);
 window.chatOptGet = (k, d) => { const v = localStorage.getItem("chatopt." + k); return v === null ? d : v === "1"; };
 window.chatOptBar = () => {
   const w = document.createElement("div"); w.className = "chat-opts small";
-  w.innerHTML = `<label title="Let the AI query the network's Elasticsearch logs (Security Onion). On by default."><input type="checkbox" data-o="es"> 🔎 Elasticsearch</label><label title="Let the AI search the web and read pages. Off by default; page text is untrusted."><input type="checkbox" data-o="web"> 🌐 Web research</label>`;
-  for (const i of w.querySelectorAll("input")) { i.checked = window.chatOptGet(i.dataset.o, i.dataset.o === "es"); i.onchange = () => { localStorage.setItem("chatopt." + i.dataset.o, i.checked ? "1" : "0"); document.querySelectorAll(`.chat-opts input[data-o="${i.dataset.o}"]`).forEach((o) => { o.checked = i.checked; }); }; }
+  w.innerHTML = `<label title="Let the AI query the network's Elasticsearch logs (Security Onion). On by default."><input type="checkbox" data-o="es"> 🔎 Elasticsearch</label><label title="Let the AI search the web and read pages. Off by default; page text is untrusted."><input type="checkbox" data-o="web"> 🌐 Web research</label><label title="Let the AI ask Velociraptor what is running on a host right now (read-only look-ups on hosts that run the agent). On by default."><input type="checkbox" data-o="vr"> <img class="vr-ico" src="/vr-raptor.svg" alt=""> Ask Velociraptor</label>`;
+  for (const i of w.querySelectorAll("input")) { i.checked = window.chatOptGet(i.dataset.o, i.dataset.o !== "web"); i.onchange = () => { localStorage.setItem("chatopt." + i.dataset.o, i.checked ? "1" : "0"); document.querySelectorAll(`.chat-opts input[data-o="${i.dataset.o}"]`).forEach((o) => { o.checked = i.checked; }); }; }
   return w;
 };
 function askOpen(a) {

@@ -345,7 +345,8 @@ class ReviewerStep(unittest.TestCase):
         calls, collected = self.run_review()
         self.assertEqual(calls[0][0], "qwen4-35b-a3b")  # the Velociraptor planner runs first, on its own model
         self.assertEqual(len(collected), 1)
-        self.assertEqual(collected[0]["artifacts"], ["Linux.Network.NetstatEnriched"])  # BashShell is not offered / dropped
+        # BashShell is not offered / dropped; the unfiltered LONG socket list is narrowed to the event's terms
+        self.assertEqual(collected[0]["artifacts"], [{"name": "Linux.Network.NetstatEnriched", "params": [{"name": "RowMatch", "value": "10\\.0\\.0\\.5"}]}])
         self.assertEqual(collected[0]["client_id"], "C.0123456789abcdef")
         plan = [u for m, s, u in calls if "STEP 1 of 2" in u]
         self.assertTrue(plan and "CURRENT HOST STATE" in plan[0] and "sshd" in plan[0])
@@ -590,3 +591,33 @@ class OnlyRunningHosts(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PlannerNarrowing(unittest.TestCase):
+    """REQ: LLM-18 - the planner gets a short event brief and a compact catalog; LONG artifacts never go unfiltered."""
+
+    def test_narrow_keeps_planner_filters(self):
+        """REQ: LLM-18"""
+        a = [{"name": "Linux.Sys.Pslist", "params": [{"name": "processRegex", "value": "sshd"}]}]
+        self.assertEqual(corr_llm._vr_narrow(a, ["10.0.0.5"]), a)
+
+    def test_narrow_adds_rowmatch(self):
+        """REQ: LLM-18"""
+        got = corr_llm._vr_narrow(["Linux.Sys.Pslist", "Generic.Client.Info"], ["10.0.0.5", "sshd", "lport=22;"])
+        self.assertEqual(got[0]["params"], [{"name": "RowMatch", "value": "10\\.0\\.0\\.5|sshd"}])
+        self.assertEqual(got[1], {"name": "Generic.Client.Info", "params": []})
+
+    def test_brief_is_short(self):
+        """REQ: LLM-18"""
+        ev = {"label": "x" * 2000, "type": "ids", "sev": "high", "t0": 0, "ips": ["10.0.0.5"]}
+        b = corr_llm._vr_event_brief(ev, [(dict(ev), {})] * 20, ["10.0.0.5", "lport=22;"])
+        self.assertLess(len(b), 2200)
+        self.assertIn("(+14 more related events)", b)
+        self.assertIn("ports 22", b)
+
+    def test_catalog_brief_marks_long(self):
+        """REQ: LLM-18"""
+        import velociraptor as vr
+        lines = vr.catalog_brief("linux")
+        self.assertTrue(any(l.startswith("Linux.Sys.Pslist (LONG)") and "processRegex:regex" in l for l in lines))
+        self.assertLess(len("\n".join(lines)), len("\n".join(vr.catalog_text("linux"))) / 2)

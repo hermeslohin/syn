@@ -92,7 +92,7 @@
       const live = log.querySelector(".chat-msg.live"), tools = live.querySelector(".chat-tools"), out = live.querySelector(".chat-text");
       log.scrollTop = log.scrollHeight;
       const r = await fetch("/api/chat", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json", "X-Netmon": "1" },
-        body: JSON.stringify({ action: "send", id: C.cur, text, ...(ctx ? { context: ctx } : {}), ...(chatModel() ? { model: chatModel() } : {}), ...(canOpt() ? { es: optGet("es", true), web: optGet("web", false) } : {}) }) });
+        body: JSON.stringify({ action: "send", id: C.cur, text, ...(ctx ? { context: ctx } : {}), ...(chatModel() ? { model: chatModel() } : {}), ...(canOpt() ? { es: optGet("es", true), web: optGet("web", false), vr: optGet("vr", true) } : {}) }) });
       if (!r.ok || !(r.headers.get("Content-Type") || "").includes("event-stream")) {
         const d = await r.json().catch(() => ({})); throw new Error(d.error || `HTTP ${r.status}`);
       }
