@@ -125,3 +125,7 @@ Want to run this on your own network? Follow **[docs/SETUP.md](docs/SETUP.md)**:
 - `weekly_rebuild.sh`: weekly container rebuild with updated libraries, a versioned image, a security scan, and in-app vulnerability alerts.
 
 Runtime data, state, certificates and credentials are deliberately not in this repository (see `.gitignore`).
+
+## License
+
+Syn is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation, version 3 of the License or (at your option) any later version. It is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; see [LICENSE](LICENSE) for the full text (GPL-3.0-or-later).
