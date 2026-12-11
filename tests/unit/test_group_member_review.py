@@ -199,7 +199,7 @@ class LightMembers(unittest.TestCase):
             self.assertFalse(corr_llm.light_member(["a"], E, {"ev": ['<es_result n="1">nothing</es_result>']}))
             self.assertFalse(corr_llm.light_member(["a"], E, {"ev": None}))  # no main evidence: full review
 
-    def test_member_gets_main_evidence_and_no_lookups(self):
+    def test_member_gets_main_evidence_and_own_searches(self):
         """REQ: LLM-14"""
         E = events()
         base = {"events": E, "related": {}}
@@ -224,8 +224,8 @@ class LightMembers(unittest.TestCase):
         light = [c for c in mem if c[3]]
         full = [c for c in mem if not c[3]]
         self.assertEqual(len(light), 2)  # the two resolver findings: covered by the main review's search
-        for c in light:
-            self.assertEqual((c[1], c[2]), (0, 0))
+        for c in light:  # its own Elasticsearch searches still run (Daniel 2026-12-11); no web / host look-ups
+            self.assertEqual((c[1], c[2]), (4, 0))
             self.assertIn("EVIDENCE FROM THE GROUP REVIEW", c[4])
         self.assertEqual(len(full), 1)  # alert|901 shows 10.9.9.9, which the main review never looked at
         self.assertEqual(full[0][1], 4)

@@ -2677,7 +2677,7 @@ checked. Usage and seconds are summed over all rounds."""
         hres = []
         results.extend(str(x) for x in given)
         _prof(lambda: evprof.span("member review: main review evidence reused", "light-member", secs=0,
-                                  decision=f"{len(given)} look-up results from the group's main review, no planners"))
+                                  decision=f"{len(given)} look-up results from the group's main review; own Elasticsearch plan, no host / web look-ups"))
     elif memo:  # host state from the reused look-ups
         hres = [r for r in memo["results"] if str(r).startswith("<host_result")]
     elif _share() is not None and _share().get("hres") is not None:  # a group member: the group review's host state, no new plan
@@ -2694,7 +2694,7 @@ checked. Usage and seconds are summed over all rounds."""
             _share()["hres"] = list(hres)
     hctx = ("\n\nCURRENT HOST STATE (Velociraptor):\n" + "\n".join(hres)) if hres else ""
     vctx = None
-    if budget or wbudget:  # the reviewer may ask the hosts follow-up questions while it decides
+    if (budget or wbudget) and given is None:  # the reviewer may ask the hosts follow-up questions (not a light member review)
         try:
             vctx = vr_context(anchor, cands)
         except Exception as e:  # noqa: BLE001 - reviews work without host look-ups
@@ -4366,9 +4366,10 @@ MEMBER_NOTE = ("\nFOCUS ON THE ANCHOR: this event belongs to a larger correlated
                "{plabel} in its own review). Label THIS anchor event on its own evidence: say what it is (which program, service or "
                "container on which device, why the detector fired) and whether that is a concern. The candidates are context only: "
                "never carry the main event's verdict over to the anchor unless the anchor's own evidence shows it is part of the same harm.")
-LIGHT_NOTE = ("\nEVIDENCE FROM THE GROUP REVIEW: the look-up results below were gathered by the review of the group's main event; "
-              "they already cover this anchor's devices and artifacts, so no new searches are run. Decide from them, the event "
-              "itself and its notes; if they do not show something, say so rather than guess.")
+LIGHT_NOTE = ("\nEVIDENCE FROM THE GROUP REVIEW: the look-up results below were gathered by the review of the group's main event "
+              "and cover this anchor's devices and artifacts (no new host or web look-ups). Run your own Elasticsearch searches "
+              "about THIS anchor event as usual; decide from all results, the event itself and its notes; if they do not show "
+              "something, say so rather than guess.")
 REASON_MAX = 2400  # stored reviewer write-up (two short paragraphs: why it fired / verdict)
 REVIEW_RETRIES = 3  # failed event reviewer calls per event signature before the event is left until its links change
 _REVIEW_FAILS = {}  # eid -> (signature, failed calls)
@@ -4723,7 +4724,9 @@ def _event_review_run(model, eid, base, rel_ids, sig, group=None, covered=None, 
         given = None
     logq = _es_logger(eid, rel_ids, mname) if es["enabled"] else None
     kw = dict(purpose="event-review", on_query=logq, system=sysmsg, schemas=(ESCHEMA, EQSCHEMA), fmts=(EFMT, EQFMT), base_tokens=900)
-    notes, ainotes, esm = _owner_notes(eid, rel_ids, E), _ai_notes(eid, rel_ids, E), es["max"] if es["enabled"] and given is None else 0
+    # a light member review still plans and runs its OWN Elasticsearch searches (identical searches come from the group
+    # share's cache); only Velociraptor and web look-ups are left to the main review's evidence
+    notes, ainotes, esm = _owner_notes(eid, rel_ids, E), _ai_notes(eid, rel_ids, E), es["max"] if es["enabled"] else 0
     pol = _ep_decide(eid, group, E, given is not None)  # Endpoint policy (REQ EP-4): may this review search, and why not
     if pol and not pol["es"]["run"]:
         esm = 0

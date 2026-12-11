@@ -116,7 +116,7 @@ class Policy(unittest.TestCase):
         d = eppolicy.decide([ev(IPS["laptop"])], {**CFG, "es_queries": {"enabled": False}, "velociraptor": {"enabled": True, "integration": False}})
         self.assertEqual(d["es"]["why"], eppolicy.ES_OFF)
         self.assertEqual(d["vr"]["why"], eppolicy.VR_NOINT)
-        self.assertEqual(eppolicy.decide([ev(IPS["server"])], CFG, light=True)["es"]["why"], eppolicy.LIGHT)
+        self.assertTrue(eppolicy.decide([ev(IPS["server"])], CFG, light=True)["es"]["run"])  # a light member review still runs its own searches
         eppolicy.record(["e1"], d)
         self.assertEqual(eppolicy.decisions(["e1"])["e1"]["es"]["why"], eppolicy.ES_OFF)
 

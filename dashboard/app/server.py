@@ -2748,6 +2748,16 @@ def main():
             time.sleep(60)
             aiusage.flush()
     threading.Thread(target=_ai_usage, daemon=True, name="ai-usage").start()
+
+    def _open_warm():  # Open events: re-group the ~60k stored events once after each change, not in the first visitor's request
+        import eventstore
+        while True:
+            try:
+                eventstore.warm()
+            except Exception as e:  # noqa: BLE001
+                print(f"open events warm-up: {e}", file=sys.stderr)
+            time.sleep(15)
+    threading.Thread(target=_open_warm, daemon=True, name="open-events-warm").start()
     srv = ThreadingHTTPServer(("0.0.0.0", PORT), H)
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.minimum_version = ssl.TLSVersion.TLSv1_2

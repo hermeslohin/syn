@@ -7,7 +7,7 @@ when the issue is no longer open.
 Ack identity: events with a check-off list reuse their existing ack keys (alarm / finding / host / issue / gw / admin);
 events without one (IDS signatures, threat-intel hits, alerts) use the generic ack type "event" with the eid as key.
 """
-import json, os, re, sys, threading, time
+import functools, json, os, re, sys, threading, time
 
 _ROOT = os.environ.get("NETMON_DIR", "/netmon")
 if os.path.isdir(_ROOT) and _ROOT not in sys.path:
@@ -25,7 +25,19 @@ CREATE INDEX IF NOT EXISTS events_open ON events(resolved, type);
 CREATE TABLE IF NOT EXISTS event_fires (
   eid TEXT NOT NULL, sid TEXT NOT NULL, seen TEXT NOT NULL, t0 REAL, t1 REAL, label TEXT NOT NULL DEFAULT '',
   PRIMARY KEY (eid, sid)) WITHOUT ROWID;
-CREATE INDEX IF NOT EXISTS event_fires_seen ON event_fires(seen);"""
+CREATE INDEX IF NOT EXISTS event_fires_seen ON event_fires(seen);
+CREATE TABLE IF NOT EXISTS events_ver (k INTEGER PRIMARY KEY CHECK (k = 0), v INTEGER NOT NULL);
+INSERT OR IGNORE INTO events_ver (k, v) VALUES (0, abs(random() % 1000000000000));
+CREATE TRIGGER IF NOT EXISTS events_ver_i AFTER INSERT ON events BEGIN UPDATE events_ver SET v = v + 1 WHERE k = 0; END;
+DROP TRIGGER IF EXISTS events_ver_u;
+CREATE TRIGGER IF NOT EXISTS events_ver_u2 AFTER UPDATE ON events WHEN OLD.eid IS NOT NEW.eid OR OLD.type IS NOT NEW.type OR OLD.label IS NOT NEW.label OR OLD.sev IS NOT NEW.sev OR OLD.link IS NOT NEW.link OR OLD.t0 IS NOT NEW.t0 OR OLD.t1 IS NOT NEW.t1 OR OLD.first_seen IS NOT NEW.first_seen OR OLD.last_seen IS NOT NEW.last_seen OR OLD.last_sid IS NOT NEW.last_sid OR OLD.n IS NOT NEW.n OR OLD.resolved IS NOT NEW.resolved OR OLD.et0 IS NOT NEW.et0 OR OLD.et1 IS NOT NEW.et1
+  BEGIN UPDATE events_ver SET v = v + 1 WHERE k = 0; END;
+CREATE TRIGGER IF NOT EXISTS events_ver_d AFTER DELETE ON events BEGIN UPDATE events_ver SET v = v + 1 WHERE k = 0; END;"""
+# events_ver.v: bumped by every write to `events` from any process (snapshot upserts, evtime.py, ...), so open_events can
+# keep its grouped scan of the ~60k stored rows until something actually changed instead of redoing it per page load.
+# Updates count only when a column of that scan (_SCAN_SQL) really changes: the per-run re-upsert of the same snapshot and
+# sync_vulns rewrite ~1000 rows a minute with identical values. `doc` is not cached (read per listed row), nor et_upto.
+# It starts at a random value, so a replaced / recreated database never matches a scan cached from the old one.
 FIRE_KEEP_DAYS = 400
 
 
@@ -114,12 +126,18 @@ def _emax(rows, k="et1"):
 
 def ack_refs(eid):
     """[(ack type, key)] under which a check-off of this event is stored; the first is the one the UI writes."""
+    return list(_ack_refs(str(eid)))
+
+
+@functools.lru_cache(maxsize=262144)
+def _ack_refs(eid):
+    """ack_refs, memoized: a pure function of the id, and open_events asks it for ~60k stored rows per page load."""
     import corr_llm
-    p = str(eid).split("|")
+    p = eid.split("|")
     if p[0] == "adm" and len(p) >= 4:
-        return [("admin", "|".join(p[1:]))]
-    refs = list(corr_llm._ack_keys(eid))
-    return refs or [("event", str(eid))]
+        return (("admin", "|".join(p[1:])),)
+    refs = tuple(corr_llm._ack_keys(eid))
+    return refs or (("event", eid),)
 
 
 def _slim(x, depth=0):
@@ -175,8 +193,10 @@ def sync_vulns(E, latest):
     with _lock:
         c = _c()
         with store.tx(c):
-            c.execute("UPDATE events SET resolved=1 WHERE type='vuln'")
-            c.executemany("UPDATE events SET resolved=0 WHERE eid=?", [(e,) for e in live])
+            # only rows whose state flips (an unchanged rewrite would bump events_ver and drop open_events' cached scan)
+            c.execute("UPDATE events SET resolved=1 WHERE type='vuln' AND resolved!=1 AND eid NOT IN (SELECT value FROM json_each(?))",
+                      (json.dumps(live),))
+            c.executemany("UPDATE events SET resolved=0 WHERE eid=? AND resolved!=0", [(e,) for e in live])
 
 
 _KEEP = re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b|\bport \d+|\b\d+/(?:tcp|udp)\b|\b[0-9a-f]{2}(?::[0-9a-f]{2}){5}\b", re.I)
@@ -255,10 +275,15 @@ def migrate_grp_keys(c):
 
 
 def gkey(eid):
+    return _gkey(str(eid))
+
+
+@functools.lru_cache(maxsize=262144)
+def _gkey(eid):
     """Logical identity of an event. A finding's id embeds its volatile detail, so one condition shows up as a new id every
     snapshot; group those. Segmentation findings group by their flow (the key the flow is cleared under). List findings
     (LIST_KINDS) sort their list, so the same names in another order are the same condition."""
-    p = str(eid).split("|")
+    p = eid.split("|")
     if p[0] == "f" and len(p) >= 4:
         if p[1] == "segmentation":
             import risk
@@ -268,7 +293,7 @@ def gkey(eid):
         return "f|" + p[1] + "|" + p[2] + "|" + _canon_list(p[1], _norm("|".join(p[3:])))
     if p[0] == "gw" and len(p) == 5:  # gw|<time>|<key>|<src>|<dst>: the same gateway event repeating is one group
         return "gw|" + "|".join(p[2:])
-    return str(eid)
+    return eid
 
 
 # Each variant of an open event (same condition, different numbers) gets its own event reviewer label; no variant borrows
@@ -303,6 +328,42 @@ def in_window(c, since=None, until=None):
     return ok
 
 
+_SCAN_SQL = ("SELECT eid, type, label, sev, link, t0, t1, first_seen, last_seen, last_sid, n, resolved, et0, et1 FROM events "
+             "WHERE resolved=0 ORDER BY COALESCE(t1,0), last_seen")  # columns = events_ver_u2's; no doc
+_GROUPS = {}  # (db file, exclude) -> (events_ver.v, groups): the last grouped scan
+_GROUPS_LOCK = threading.Lock()
+
+
+def _groups(c, exclude=None):
+    """Unresolved events grouped by gkey (repeats of one condition), members oldest -> newest: {gkey: {"members", "first",
+    "n"}}. Reused until events_ver says `events` changed (a snapshot every ~5 min); callers must not modify it."""
+    db = next((r[2] for r in c.execute("PRAGMA database_list") if r[1] == "main"), "")
+    key = (db, frozenset(exclude or ()))
+    with _GROUPS_LOCK:  # one scan at a time: the menu badge and the page asking together share it
+        vr = c.execute("SELECT v FROM events_ver WHERE k=0").fetchone()
+        ver = vr[0] if vr else None
+        hit = _GROUPS.get(key)
+        if ver is not None and hit and hit[0] == ver:
+            return hit[1]
+        groups = {}
+        # every column but `doc` (~20 MB over ~60k rows): only each listed row's newest variant needs it (open_events)
+        for r in c.execute(_SCAN_SQL):  # oldest -> newest
+            if exclude and r["type"] in exclude:
+                continue
+            g = groups.setdefault(gkey(r["eid"]), {"members": [], "first": r["first_seen"], "n": 0})
+            g["members"].append(r); g["n"] += r["n"]; g["first"] = min(g["first"], r["first_seen"])
+        if ver is not None:
+            if len(_GROUPS) > 8:
+                _GROUPS.clear()
+            _GROUPS[key] = (ver, groups)
+        return groups
+
+
+def warm(exclude=frozenset({"vuln", "alert"})):
+    """Redo the grouped scan right after `events` changes (server timer), so the next Open events visit finds it ready."""
+    _groups(_c(), exclude)
+
+
 def open_events(types=None, sev=None, q=None, limit=2000, merge=False, exclude=None, ids_only=False, since=None, until=None):
     """Unchecked, unresolved events (any age), most severe then newest first. Repeats of one condition are one row.
     exclude: event types left out entirely (rows, counts and total), e.g. {'vuln'} for the Open events page, whose
@@ -314,18 +375,14 @@ def open_events(types=None, sev=None, q=None, limit=2000, merge=False, exclude=N
     alert_ok = {r[0] for r in c.execute("SELECT id FROM alerts WHERE cleared=0 AND held=0 AND source!='review'")}
     win = in_window(c, since, until)
     groups = {}
-    for r in c.execute("SELECT * FROM events WHERE resolved=0 ORDER BY COALESCE(t1,0), last_seen"):  # oldest -> newest
-        eid = r["eid"]
-        if exclude and r["type"] in exclude:
-            continue
-        if eid.startswith("alert|"):
+    for gk, g in _groups(c, exclude).items():
+        if gk.startswith("alert|"):  # alert events are never grouped (gkey = eid): one row per alert
             try:
-                if int(eid.split("|")[1]) not in alert_ok:
+                if int(gk.split("|")[1]) not in alert_ok:
                     continue
-            except ValueError:
+            except (ValueError, IndexError):
                 continue
-        g = groups.setdefault(gkey(eid), {"members": [], "first": r["first_seen"], "n": 0})
-        g["members"].append(r); g["n"] += r["n"]; g["first"] = min(g["first"], r["first_seen"])
+        groups[gk] = g
     out, counts, vv = [], {}, {}
     vcut = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(time.time() - VARIANT_REVIEW_H * 3600)) if VARIANT_REVIEW_H > 0 else ""
     for gk, g in groups.items():
@@ -346,7 +403,8 @@ def open_events(types=None, sev=None, q=None, limit=2000, merge=False, exclude=N
             continue
         if q and q.lower() not in (newest["label"] or "").lower():
             continue
-        d = json.loads(newest["doc"] or "{}")
+        dr = c.execute("SELECT doc FROM events WHERE eid=?", (newest["eid"],)).fetchone()
+        d = json.loads((dr[0] if dr else None) or "{}")
         t0s = [m["t0"] for m in g["members"] if m["t0"] is not None]
         # what a check-off writes: the group's own ack, plus each member's usual ack so the per-page lists agree
         todo = [refs[0]] + ([grp_ref] if grp else [])  # the newest variant's own ack first (suppress rules work on it)

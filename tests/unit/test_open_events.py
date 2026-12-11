@@ -328,6 +328,63 @@ class OpenEventsListTest(_Fresh):
         self.assertEqual(r["ips"], [IP["laptop"], IP["server"]])
 
 
+class ScanCacheTest(_Fresh):
+    """open_events reuses its grouped scan of stored events until the events table changes (events_ver triggers)."""
+
+    def setUp(self):
+        super().setUp()
+        eventstore.upsert({IDS: ev("ids", "IDS: Example signature", "medium", t1=300),
+                           BEACON_1: ev("finding", "beacon", "high", t1=100)}, "s1")
+
+    def test_scan_reused_until_events_change(self):
+        """A second call without writes reuses the cached scan; an upsert or a direct UPDATE (evtime.py) bumps
+        events_ver and the next call sees the change; the result always equals a fresh scan.
+        REQ: OE-24
+        """
+        c = eventstore._c()
+        v0 = c.execute("SELECT v FROM events_ver").fetchone()[0]
+        g1 = eventstore._groups(c, {"vuln"})
+        self.assertIs(eventstore._groups(c, {"vuln"}), g1)  # nothing changed: same object, no rescan
+        eventstore.upsert({BEACON_2: ev("finding", "beacon again", "high", t1=200)}, "s2")
+        self.assertNotEqual(c.execute("SELECT v FROM events_ver").fetchone()[0], v0)
+        g2 = eventstore._groups(c, {"vuln"})
+        self.assertIsNot(g2, g1)
+        self.assertEqual(len(g2[eventstore.gkey(BEACON_1)]["members"]), 2)  # both beacon variants, one group
+        with store.tx(c):
+            c.execute("UPDATE events SET sev='low' WHERE eid=?", (IDS,))
+        r = eventstore.open_events()
+        self.assertEqual({e["eid"]: e["sev"] for e in r["events"]}[IDS], "low")
+        eventstore._GROUPS.clear()
+        self.assertEqual(eventstore.open_events(), r)  # cached == fresh
+
+    def test_identical_rewrites_keep_the_scan(self):
+        """Re-upserting the same snapshot, sync_vulns and doc-only updates change nothing the scan holds: no bump.
+        REQ: OE-24
+        """
+        c = eventstore._c()
+        gen = "2026-12-11T13:00:00Z"  # the snapshot's generated time (server.py passes it): the same run stores the same last_seen
+        eventstore.upsert({GW: ev("gw", "Gateway blocked threat", "high", t1=300),
+                           "iss|a": ev("vuln", "Telnet open - server", "low")}, "s2", gen)
+        v0 = c.execute("SELECT v FROM events_ver").fetchone()[0]
+        eventstore.upsert({GW: ev("gw", "Gateway blocked threat", "high", t1=300)}, "s2", gen)
+        eventstore.sync_vulns({"iss|a": ev("vuln", "Telnet open - server", "low")}, True)
+        with store.tx(c):
+            c.execute("UPDATE events SET doc='{}', et_upto=1 WHERE eid=?", (GW,))
+        self.assertEqual(c.execute("SELECT v FROM events_ver").fetchone()[0], v0)
+        eventstore.sync_vulns({}, True)  # the vuln closes: a real change
+        self.assertNotEqual(c.execute("SELECT v FROM events_ver").fetchone()[0], v0)
+
+    def test_check_off_applies_without_a_rescan(self):
+        """A check-off hides its row on the very next call even though the cached scan is reused.
+        REQ: OE-24
+        """
+        eventstore.open_events()
+        ack(eventstore.ack_refs(IDS)[0])
+        self.assertNotIn(IDS, open_ids())
+        ack(eventstore.ack_refs(IDS)[0], False)
+        self.assertIn(IDS, open_ids())
+
+
 class CheckOffTest(_Fresh):
     """ack_refs / k_in: which check-off hides an event, and what a check-off of a row writes."""
 
@@ -657,7 +714,8 @@ const [src, dataPath] = process.argv.slice(2);
 const data = JSON.parse(fs.readFileSync(dataPath, "utf8"));
 const cards = [], el = { innerHTML: "", html: [], insertAdjacentHTML(_, h) { this.html.push(h); }, appendChild(c) { if (c && c.title !== undefined) cards.push(c); } };
 const sel = () => ({ onchange: null });
-const S = { me: { role: "admin" } };
+const S = { me: { role: "admin" }, range: data.range };
+const urls = [];
 const ctx = {
   S, V: {}, console, Date, JSON, Math, Object, Array, Set, Map, String, Number, Promise, encodeURIComponent,
   esc: (s) => String(s ?? ""), ft: (v) => String(v), badge: (v) => v, sevRank: (v) => ({ high: 0, medium: 1, low: 2 })[v] ?? 3,
@@ -666,7 +724,7 @@ const ctx = {
   kpis: (l) => "KPIS:" + JSON.stringify(l), askBtn: () => "", pivBtn: () => "", aiFlare: () => "",
   card: (title, body) => ({ title, body }), table: (id, cols, rows, opts) => ({ cols: cols.map((c) => c.t), rows: rows.map((r) => r.eid), sort: opts.sort }),
   setInterval: () => 0, addEventListener: () => {}, removeEventListener: () => {},
-  api: async (u) => (u.includes("limit=0") ? { total: data.total } : data),
+  api: async (u) => { urls.push(u); return u.includes("limit=0") ? { total: data.total } : data; },
   document: { querySelectorAll: () => [], querySelector: () => null, addEventListener: () => {},
               createElement: () => ({ set innerHTML(v) { this._h = v; }, querySelector: sel, title: undefined }) },
 };
@@ -676,7 +734,7 @@ vm.runInContext(fs.readFileSync(src, "utf8"), ctx);
 (async () => {
   await ctx.V.events(el);
   const card0 = (c) => ({ title: c.title, body: typeof c.body === "string" ? c.body : c.body });
-  process.stdout.write(JSON.stringify({ cards: cards.map(card0), html: el.html }));
+  process.stdout.write(JSON.stringify({ cards: cards.map(card0), html: el.html, urls }));
 })().catch((e) => { console.error(e && e.stack || e); process.exit(1); });
 """
 
@@ -690,13 +748,13 @@ def _oe_row(eid, typ, sev="medium", label="x"):
 class OpenEventsPageJsTest(unittest.TestCase):
     """openevents.js V.events under node with stubbed page helpers: one card per type, columns, empty state."""
 
-    def render(self, events, counts=None):
+    def render(self, events, counts=None, rng=None):
         d = os.environ["NETMON_TEST_TMP"]
         hp, dp = os.path.join(d, "oe_harness.js"), os.path.join(d, "oe_data.json")
         with open(hp, "w") as f:
             f.write(JS_HARNESS)
         with open(dp, "w") as f:
-            json.dump({"events": events, "total": len(events), "counts": counts or {}, "extra": {}}, f)
+            json.dump({"events": events, "total": len(events), "counts": counts or {}, "extra": {}, "range": rng}, f)
         r = subprocess.run([NODE, hp, OE_JS, dp], capture_output=True, text=True, timeout=30)  # noqa: S603 - node on repo files
         self.assertEqual(r.returncode, 0, r.stderr)
         return json.loads(r.stdout)
@@ -740,6 +798,24 @@ class OpenEventsPageJsTest(unittest.TestCase):
         self.assertEqual(len(out["cards"]), 7)
         self.assertTrue(all("Nothing open" in c["body"] for c in out["cards"]))
         self.assertTrue(any(h.startswith("KPIS:") and re.search(r'\["Open events","?0"?\]', h) for h in out["html"]))
+
+    def test_page_and_count_ignore_the_header_time_range(self):
+        """Open events is not bound by the header time picker: with a past range picked (start and end long ago) the
+        list and the nav count still ask for every open event of any age (no since / until), and the page does not
+        describe itself as limited to the time range. Only a check-off removes an event.
+        REQ: OE-23
+        """
+        rng = {"start": "2020-01-01T00:00:00Z", "end": "2020-01-02T00:00:00Z"}
+        out = self.render([_oe_row(IDS, "ids")], {"ids": 1}, rng=rng)
+        self.assertTrue(any("limit=0" in u for u in out["urls"]), out["urls"])  # the nav count ran
+        self.assertTrue(any("limit=5000" in u for u in out["urls"]), out["urls"])  # the list ran
+        for u in out["urls"]:
+            self.assertNotIn("since=", u)
+            self.assertNotIn("until=", u)
+        self.assertEqual(out["cards"][2]["body"]["rows"], [IDS])
+        intro = " ".join(h for h in out["html"] if not h.startswith("KPIS:"))
+        self.assertNotIn("header time range", intro)
+        self.assertNotIn("happened in this time range", intro)
 
     def test_every_correlation_type_has_a_card(self):
         """Every event type correlate.py emits has a card in openevents.js TYPES (no open event is invisible), except

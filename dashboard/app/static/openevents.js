@@ -1,5 +1,5 @@
-// Open events (#/events): every event nobody has checked off yet that happened in the header time range (any firing of
-// any variant inside it; a range ending near now has no upper bound). Server: since / until on /api/events/open.
+// Open events (#/events): every event nobody has checked off yet, of any age. NOT bound by the header time picker: the
+// list and the nav count never send since / until; only a check-off removes an event (REQ OE-23).
 // Same cards, columns and tools as the Posture page: check-off (+ suppress), Ask AI, Kibana pivot,
 // related events, AI research verdicts / classification / your notes (drawn by related.js from window.__oeExtra).
 // Server: eventstore.open_events (sqlite table `events`).
@@ -338,12 +338,8 @@
       box.querySelectorAll(".oe-fire[data-v]").forEach((f) => { f.style.display = on && f.dataset.v !== b.dataset.v ? "none" : ""; }); });
   }
 
-  // the header time range as /api/events/open bounds; a range that ends within 45 min of now is open-ended (up to now)
-  const winQ = () => { const R = S.range; if (!R?.start) return ""; const s = Date.parse(R.start) / 1000, e = Date.parse(R.end) / 1000;
-    return `&since=${Math.floor(s)}${e && Date.now() / 1000 - e > 2700 ? `&until=${Math.ceil(e)}` : ""}`; };
-  window.oeWinQ = winQ;
   async function paintCount() {
-    try { const r = await api("/api/events/open?limit=0" + winQ()); const n = r.total || 0;
+    try { const r = await api("/api/events/open?limit=0"); const n = r.total || 0;
       document.querySelectorAll(".oe-count").forEach((e) => { e.textContent = n > 999 ? "999+" : n; e.style.display = n ? "" : "none"; }); } catch (_) { /* logged out */ }
   }
   window.oePaintCount = paintCount;
@@ -366,7 +362,7 @@
 
   V.events = async (el) => {
     el.innerHTML = `<div class="loading">Loading…</div>`;
-    let r; try { r = await api("/api/events/open?limit=5000" + winQ()); } catch (e) { el.innerHTML = `<div class="empty">${esc(e.message || e)}</div>`; return; }
+    let r; try { r = await api("/api/events/open?limit=5000"); } catch (e) { el.innerHTML = `<div class="empty">${esc(e.message || e)}</div>`; return; }
     window.__oeExtra = r.extra || {};
     S.corr = S.corr || {}; S.corr.events = S.corr.events || {}; S.corr.unotes = { ...(S.corr.unotes || {}), ...(window.__oeExtra.unotes || {}) };
     for (const x of r.events) if (!S.corr.events[x.eid]) S.corr.events[x.eid] = { label: x.label, type: x.type };  // the notes popover reads the event label from here
@@ -378,7 +374,7 @@
     const vOf = (x) => { const cl = window.__oeExtra?.classes?.[x.eid]; return cl?.label === "pending" ? "pending" : cl?.label || "unreviewed"; };
     const vc = {}; for (const x of r.events) vc[vOf(x)] = (vc[vOf(x)] || 0) + 1;
     const rows = r.events.filter((x) => (!f.type || x.type === f.type) && (!f.sev || (x.sev || "").toLowerCase() === f.sev) && (!f.v || vOf(x) === f.v));
-    el.insertAdjacentHTML("beforeend", `<div class="muted small">${S.range?.start ? `<b>${esc(ft(S.range.start))} – ${Date.now() - Date.parse(S.range.end) > 2700e3 ? esc(ft(S.range.end)) : "now"}</b> (header time range 🕒): ` : ""}events nobody has checked off yet that happened in this time range (any firing of any variant inside it). An event stays open until someone accepts it (checks it off); pick a longer range in the header to see older ones. Fix-list items (vulnerabilities / misconfigurations) are not listed here: they are on the <a href="#/issues">Fix list</a>. Watcher alerts are not listed or counted here either: they are on <a href="#/alerts">Alerts</a>, and most of them also show up here as their own event (endpoint finding, IDS event, threat-intel hit, admin session). Repeats of one condition are collapsed into one row (unlike <a href="#/posture">Posture</a>, which lists what happened in the selected time range, row by row). Click a row for every occurrence and its related events.</div>`);
+    el.insertAdjacentHTML("beforeend", `<div class="muted small">Every event nobody has checked off yet, of any age: not bound by the time picker in the header. An event stays open until someone accepts it (checks it off). Fix-list items (vulnerabilities / misconfigurations) are not listed here: they are on the <a href="#/issues">Fix list</a>. Watcher alerts are not listed or counted here either: they are on <a href="#/alerts">Alerts</a>, and most of them also show up here as their own event (endpoint finding, IDS event, threat-intel hit, admin session). Repeats of one condition are collapsed into one row (unlike <a href="#/posture">Posture</a>, which lists what happened in the selected time range, row by row). Click a row for every occurrence and its related events.</div>`);
     el.insertAdjacentHTML("beforeend", kpis([["Open events", fn(+r.total || 0)], ...TYPES.map(([t, name]) => [esc(name.replace(/ \(.*/, "")), fn(+c[t] || 0)]),
       ["Pending review", `<a href="javascript:void 0" class="oe-pend-kpi" title="Events whose correlated group has not settled yet: the event reviewer labels the group once it has">${fn(vc.pending || 0)}</a>`]]));
     const bar = document.createElement("div"); bar.className = "fchips";

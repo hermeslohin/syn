@@ -36,7 +36,7 @@ _cache = {"t": 0.0, "v": None}
 ES_OFF = "Elasticsearch searches are off for the event reviewer (AI pipeline configuration)"
 VR_OFF = "Velociraptor host look-ups are off for the event reviewer (AI pipeline configuration)"
 VR_NOINT = "the Velociraptor integration is not set up (Configuration > Integrations)"
-LIGHT = "light member review: it used the searches of its group's main review"
+LIGHT = "light member review: it used the host look-ups of its group's main review"
 
 
 def invalidate():
@@ -394,8 +394,6 @@ def decide(evs, cfg=None, light=False, st=None):
     es_ok = [x for x in rv if x[2]["es"]]
     if not es_cfg.get("enabled", True):
         es = {"run": False, "why": ES_OFF}
-    elif light:
-        es = {"run": False, "why": LIGHT}
     elif dv and not es_ok:
         es = {"run": False, "why": f"endpoint policy: {_gnames(g for _, _, g in rv or dv)} has Elasticsearch searches off"}
     else:

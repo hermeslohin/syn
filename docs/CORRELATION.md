@@ -183,8 +183,9 @@ stages; with it off, the older event reviewer-only flow is used (described at th
    with itself as the anchor and its own look-ups, told the group's main event and that event's label as context only
    (repeats of that member share its call). A member whose artifacts beyond its own devices' addresses (domain,
    process, peer, resolver) all appear in the main review's look-up results is a **light member review**: one event
-   reviewer call on that evidence (`corr_llm.light_member`), with no Velociraptor / Elasticsearch planner, no new
-   searches, no web look-ups and no findings summaries; any other member gets the full pipeline. The look-ups-first step of the group review is shown the group's other kinds
+   reviewer call on that evidence (`corr_llm.light_member`) that still plans and runs its **own Elasticsearch searches**
+   about that event (identical searches come from the group's cache; they are recorded on the member event), but no
+   Velociraptor look-ups, no web look-ups and no findings summaries; any other member gets the full pipeline. The look-ups-first step of the group review is shown the group's other kinds
    of events (a finding's rule, else the event type) as search options. A host's new-listener finding names the program
    behind it (start command line, working directory, container id) from Elastic Defend's process events, and the review of
    any host event naming a program on a Fleet endpoint runs two standard look-ups outside the planner's budget: how the
