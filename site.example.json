@@ -19,16 +19,11 @@
  "vpn_prefixes": [
   "10.99."
  ],
- "honeypot_ips": [],
  "admin_workstations": "admin laptop",
  "host_ips": {
   "monitor-host": "10.0.0.20"
  },
  "display_names": {},
- "crown_jewels": {
-  "10.0.0.10": "network sensor - sees all traffic"
- },
- "game_ports": {},
  "vapid_contact": "mailto:admin@example.invalid",
  "github_user": "your-user",
  "github_repo": "your-user/netmon",
@@ -57,12 +52,9 @@
  "_doc_unifi_console_ip": "LAN IP of the UniFi console. Syn reaches UniFi through the cloud API; this is for display and pivot links.",
  "_doc_home_wan": "Your home public IP. UniFi admin access from it, from internal addresses and from the VPN is expected; any other source is an alert.",
  "_doc_vpn_prefixes": "Address prefixes handed to VPN clients (for example '192.168.2.'). Admin access from them counts as expected.",
- "_doc_honeypot_ips": "IPs of decoy hosts. Any connection to one is suspicious because nothing legitimate uses it.",
  "_doc_admin_workstations": "Free text naming your admin machines. It is inserted into advice such as 'restrict SSH to <these> with a firewall rule'.",
  "_doc_host_ips": "Endpoint host name -> IP, so Elastic Agent hosts without a device IP are tied to the right address for risk scoring. Changes need a dashboard restart.",
  "_doc_display_names": "IP -> friendly name shown instead of the DHCP name or the bare address (IP -> kube-1).",
- "_doc_crown_jewels": "IP -> reason for your most important systems. They get the maximum impact (5) in risk scoring, so any weakness on them ranks highest. Changes need a dashboard restart.",
- "_doc_game_ports": "Port -> name of game servers you run (25565 -> minecraft). Used to label that traffic as expected rather than unknown.",
  "_doc_vapid_contact": "Contact (mailto:you@example.com) sent to browser push services with web-push notifications. Not shown to anyone else.",
  "_doc_github_user": "GitHub user that ship.sh pushes to, and that the push guard refuses to leak into other places. Only needed if you publish a fork.",
  "_doc_github_repo": "GitHub repository (user/name) that ship.sh pushes to. Only needed if you publish a fork.",

@@ -19,7 +19,6 @@ import site_cfg as SITE  # noqa: E402  network-specific values live in site.json
 NM = os.environ.get("NETMON_DIR") or os.path.dirname(os.path.abspath(__file__))
 HIST = os.path.join(NM, "baseline", "history.jsonl")  # legacy, superseded by store.py
 REGISTRY = os.path.join(NM, "baseline", "devices_seen.json")  # legacy, superseded by store.py
-BENIGN = os.path.join(NM, "known_benign.json")
 MIN_DAYS = 3
 KEEP = 30
 FOLD_MIN_HOURS = 23  # report runs several times a day (12h default); only a snapshot >= 23h after the last baseline record is folded in
@@ -211,7 +210,9 @@ def extras_findings(snap, today, ip2key, history, days, benign, add):
     add = gate(add, pol, today)
     cls = pol.get("device_classes", {})
     devs = snap["devices"]
-    name = lambda ip: (devs.get(ip) or {}).get("name") or (benign.get("names") or {}).get(ip) or ip
+    import benignsig
+    labels = benignsig.labels()  # IP labels: pinned role notes on an IP (replaced Known benign > names)
+    name = lambda ip: (devs.get(ip) or {}).get("name") or labels.get(ip) or ip
     klass = lambda ip: cls.get((devs.get(ip) or {}).get("mac") or "", cls.get(ip, "unclassified"))
     rule = lambda ip: classdefs.like(pol, klass(ip))  # built-in rules follow the class's 'behaves like'
     key = lambda ip: ip2key.get(ip, ip)
@@ -253,7 +254,7 @@ def extras_findings(snap, today, ip2key, history, days, benign, add):
                 add(sev, key(s), "newly-registered-domain", f"{nd['domain']} registered {nd['registered']} ({nd['age_days']} days old), {nd['sources'][s]} queries")
 
     # --- beaconing ---
-    bdom = set(benign.get("beacon_domains", []))
+    brules = benignsig.rules(kind="beacon")  # pinned notes clearing a domain's check-ins for a device / every device
     ubc = {}
     ub_of = lambda ip: ubc.setdefault(klass(ip), extras.beacon_cfg(pol, klass(ip))["unlabelled_min_score"])  # noqa: E731
     newdom = {n["domain"] for n in ti.get("new_domains", [])}
@@ -261,7 +262,8 @@ def extras_findings(snap, today, ip2key, history, days, benign, add):
     for c in (snap.get("beacons") or {}).get("candidates", []):
         k = key(c["src"])
         c_dom = c.get("domain") or ""
-        if (c_dom in bdom or c["port"] == 123) and c["dst"] not in tihit:
+        if (benignsig.dom_benign(c.get("name") or c_dom, c["src"], brules) or benignsig.dom_benign(c_dom, c["src"], brules)
+                or c["port"] == 123) and c["dst"] not in tihit:
             continue
         why = []
         if c["dst"] in tihit:
@@ -388,7 +390,7 @@ def main():
         raise SystemExit(f"no such snapshot: {snap_path}")
     if READONLY or float(snap.get("hours") or 24) < 24:  # a time range, or a review run with a short lookback window
         SCALE = max(float(snap.get("hours") or 24) / 24, 1 / 24)
-    benign = store.jload(BENIGN) or {"signatures": {}, "devices": {}}
+    benign = {}  # benign signatures / domains and IP labels are pinned notes now (benignsig.py)
     history = load_history()
     days = len(history)
 
@@ -569,7 +571,7 @@ def main():
                                     "total": t["total"], "ext_peers": t["ext_peers"], "services": t["services"],
                                     "dports": dict(list(t["dports"].items())[:8]), "served": t["served"]})
                 add("high" if not t["known"] else "medium", key, "new-device",
-                    f"first ever sighting of {t['ip']} ({d.get('oui') or 'unknown vendor'}) in this time range: {t['total']/MB:.1f} MB, "
+                    f"first ever sighting of {t['ip']} ({d.get('oui') or 'unknown vendor'}): {t['total']/MB:.1f} MB, "  # same text (= event id) as the review job's
                     f"services {', '.join(list(t['services'])[:4])}")
         reg = {}
     for key, t in ([] if READONLY else today.items()):
@@ -599,14 +601,16 @@ def main():
         store.registry_save(reg)
 
     # --- DNS tunnelling (absolute heuristics, works from day 1) ---
-    dns_benign = set(benign.get("dns_domains", []))
+    import benignsig
+    drules = benignsig.rules(kind="dns")  # pinned notes clearing a domain of DNS-tunnel suspicion (replaced Known benign > dns_domains)
+    dns_ok = lambda c: benignsig.dom_all_benign(c["domain"], list(c.get("sources") or {}), drules)  # noqa: E731 - every source cleared
     tunnel = []
     past_dom = [h.get("dns_domains", {}) for h in history]
     for c in snap.get("dns_tunnel", []):
-        lvl = None if c["domain"] in dns_benign else tunnel_level(c)
+        lvl = None if dns_ok(c) else tunnel_level(c)
         hist_u = [pdm.get(c["domain"], 0) for pdm in past_dom]
         exploded = spike(c["unique_subdomains"], hist_u, 150, card=True)
-        c = {**c, "level": lvl or ("explosion" if exploded else None), "benign": c["domain"] in dns_benign}
+        c = {**c, "level": lvl or ("explosion" if exploded else None), "benign": dns_ok(c)}
         tunnel.append(c)
         srcs = ", ".join(snap["devices"].get(s, {}).get("name") or s for s in list(c["sources"])[:2])
         if lvl == "suspect":

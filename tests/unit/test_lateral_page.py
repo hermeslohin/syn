@@ -57,7 +57,7 @@ class NamingTests(unittest.TestCase):
         """A host is named after its device, else its inventory entry, else a known-benign name, else its IP.
         REQ: LAT-20"""
         r = raw(flows=[F.flow(A, B, 80), F.flow(A, C, 80), F.flow(A, D, 80), F.flow(A, P, 80)], inv={C: "Yard Camera", A: "inventory name"})
-        g = lateral.build(r, {}, F.zone_policy(), None, {"names": {D: "Game box (kb)", A: "kb name"}})
+        g = lateral.build(r, {}, F.zone_policy(), None, {"_labels": {D: "Game box (kb)", A: "kb name"}})
         self.assertEqual({ip: node(g, ip)["name"] for ip in (A, B, C, D, P)},
                          {A: "Admin Laptop", B: "Lab Server", C: "Yard Camera", D: "Game box (kb)", P: P})
 
@@ -65,7 +65,7 @@ class NamingTests(unittest.TestCase):
         """A gateway interface (.1) takes its known-benign name when there is one, else 'gateway (<zone>)'; it is never 'known'.
         REQ: LAT-20"""
         r = raw(flows=[F.flow(A, GW, 53, proto="udp"), F.flow(B, B.rsplit(".", 1)[0] + ".1", 53, proto="udp")])
-        g = lateral.build(r, {}, F.zone_policy(), None, {"names": {GW: "Core router"}})
+        g = lateral.build(r, {}, F.zone_policy(), None, {"_labels": {GW: "Core router"}})
         self.assertEqual((node(g, GW)["name"], node(g, GW)["gateway"], node(g, GW)["known"]), ("Core router", True, False))
         self.assertEqual(node(g, B.rsplit(".", 1)[0] + ".1")["name"], "gateway (servers)")
 

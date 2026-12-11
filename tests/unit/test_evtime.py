@@ -158,10 +158,12 @@ class WindowTimesTest(unittest.TestCase):
         return ({"generated": "2026-01-02T00:00:00Z", "hours": 24, "devices": {IP["laptop"]: {"mac": DEV}},
                  "hosts": {"findings": [{"key": "exec-new|host-a|/usr/bin/tool", "text": "host-a: new program"}]},
                  "threat_intel": {"ip_hits_in": [{"ip": EXT["bad"]}], "domain_hits": [{"domain": "bad.example"}]}},
-                {"findings": [{"kind": "port-spike", "device": DEV, "detail": "port 443/tcp: 9 conns vs normal 0"}]})
+                {"findings": [{"kind": "port-spike", "device": DEV, "detail": "port 443/tcp: 9 conns vs normal 0"},
+                              {"kind": "ti-domain", "device": DEV, "detail": "looked up bad.example - listed in feed (2x)"}]})
 
     def test_posture_items_match_page_ids(self):
-        """Posture rows become items with the page's ids, the range's window and the device's IP.
+        """Posture rows become items with the page's ids, the range's window and the device's IP. Threat-intel contact
+        findings are left out: the page shows them under their ti|dom / ti|out event (correlate stores no f|ti-* event).
         REQ: EVT-03"""
         items = eventstore.posture_items(*self.raw())
         self.assertEqual([x["eid"] for x in items], [f"f|port-spike|{DEV}|port 443/tcp: 9 conns vs normal 0", "hf|exec-new|host-a|/usr/bin/tool",

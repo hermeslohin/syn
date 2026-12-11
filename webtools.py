@@ -28,7 +28,12 @@ def _fc(cfg, path, body, timeout=30):
     """POST to the configured Firecrawl (cloud or self-hosted); the key is optional for a self-hosted instance."""
     base = (cfg.get("url") or "https://api.firecrawl.dev").rstrip("/")
     hdr = {"Authorization": f"Bearer {cfg['api_key']}"} if cfg.get("api_key") else {}
-    return _post(base + path, body, hdr, timeout=timeout, ca=cfg.get("ca_pem") or "")
+    try:  # current Firecrawl serves /v2 only (the self-hosted upgrade on 2026-12-06 dropped /v1); older instances only /v1
+        return _post(base + "/v2" + path, body, hdr, timeout=timeout, ca=cfg.get("ca_pem") or "")
+    except urllib.error.HTTPError as e:
+        if e.code != 404:
+            raise
+    return _post(base + "/v1" + path, body, hdr, timeout=timeout, ca=cfg.get("ca_pem") or "")
 
 
 def _get(url, headers, timeout=30):
@@ -44,7 +49,7 @@ def search(query, n=6, cfg=None):
     q, n = str(query)[:300], max(1, min(int(n or 6), 10))
     p, k = cfg.get("provider"), cfg.get("api_key") or ""
     if p == "firecrawl":
-        d = _fc(cfg, "/v1/search", {"query": q, "limit": n})
+        d = _fc(cfg, "/search", {"query": q, "limit": n})
         rows = d.get("data") or []
         rows = rows.get("web", []) if isinstance(rows, dict) else rows
         return [{"title": r.get("title") or "", "url": r.get("url") or "", "snippet": (r.get("description") or "")[:400]} for r in rows][:n]
@@ -103,7 +108,7 @@ def fetch(url, chars=8000, cfg=None):
     chars = max(500, min(int(chars or 8000), 20000))
     _public(url)
     if cfg.get("provider") == "firecrawl" and (cfg.get("api_key") or cfg.get("url")):
-        d = _fc(cfg, "/v1/scrape", {"url": url, "formats": ["markdown"], "onlyMainContent": True}, timeout=60)
+        d = _fc(cfg, "/scrape", {"url": url, "formats": ["markdown"], "onlyMainContent": True}, timeout=60)
         dd = d.get("data") or {}
         md = dd.get("metadata") or {}
         final = md.get("url") or md.get("sourceURL") or url

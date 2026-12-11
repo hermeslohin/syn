@@ -109,11 +109,71 @@ class RoleMatrix(unittest.TestCase):
         d = as_("e2e-defender")
         self.assertEqual(d.post("/api/acks", {"type": "issue", "key": "def|work", "checked": True})[0], 200)
 
+    def test_pinned_notes_roles(self):
+        """Pinned notes: a defender pins per-device notes (with a benign signature); only an admin may write or pin a note
+        on a signature itself (network-wide benign), flag a settings note or clear a domain for every device; a User can neither read the page nor pin.
+        REQ: AC-04, STO-22, STO-23"""
+        a, d, u = SRV.login(), as_("e2e-defender"), as_("e2e-user")
+        code, r, _ = d.post("/api/kb/host", {"action": "add", "subject": "ip:192.0.2.77", "text": "apt mirror", "category": "baseline", "benign_sig": "APT User-Agent"})
+        self.assertEqual(code, 200, r)
+        code, v, _ = d.get("/api/kb/pinned")
+        self.assertEqual(code, 200)
+        self.assertTrue(any(n["id"] == r["id"] and n["pinned"] for n in v["pinned"]))
+        self.assertTrue(any(x["sig"] == "APT User-Agent" and x["ips"] == ["192.0.2.77"] for x in v["benign_rules"]))
+        self.assertEqual(d.post("/api/kb/host", {"action": "add", "subject": "sig:GPL ICMP PING", "text": "x", "category": "baseline"})[0], 403)
+        code, s, _ = a.post("/api/kb/host", {"action": "add", "subject": "sig:GPL ICMP PING", "text": "pings", "category": "baseline"})
+        self.assertEqual(code, 200, s)
+        self.assertEqual(d.post("/api/kb/host", {"action": "unpin", "id": s["id"]})[0], 403)
+        self.assertEqual(d.post("/api/kb/host", {"action": "unpin", "id": r["id"]})[0], 200)
+        self.assertEqual(d.post("/api/kb/host", {"action": "add", "subject": "exe:/opt/x/", "text": "x", "category": "config", "flag": "memfd_allow"})[0], 403)
+        self.assertEqual(d.post("/api/kb/host", {"action": "add", "subject": "dom:cdn.example", "text": "x", "category": "baseline", "benign_beacon": True})[0], 403)
+        code, fx, _ = a.post("/api/kb/host", {"action": "add", "subject": "exe:/opt/x/", "text": "JIT", "category": "config", "flag": "memfd_allow"})
+        self.assertEqual(code, 200, fx)
+        self.assertEqual(d.post("/api/kb/host", {"action": "delete", "id": fx["id"]})[0], 403)
+        code, cj, _ = d.post("/api/kb/host", {"action": "add", "subject": "ip:192.0.2.78", "text": "Crown jewel: NAS", "category": "risk", "flag": "crown_jewel"})
+        self.assertEqual(code, 200, cj)  # crown jewels: defenders too
+        self.assertEqual(d.post("/api/kb/host", {"action": "delete", "id": cj["id"]})[0], 200)
+        self.assertEqual(u.get("/api/kb/pinned")[0], 403)
+        self.assertEqual(u.post("/api/kb/host", {"action": "pin", "id": r["id"]})[0], 403)
+
     def test_audit_log_admin_only(self):
         """The audit log page data is admin-only.
         REQ: AC-04, AUD-01"""
         self.assertEqual(as_("e2e-defender").get("/api/audit/status")[0], 403)
         self.assertEqual(SRV.login().get("/api/audit/status")[0], 200)
+
+    def test_endpoint_policy_admin_edits_defender_reads(self):
+        """Endpoint policy: admins edit, network defenders read only, users get nothing.
+        REQ: EP-5, EP-1, EP-8, EP-9"""
+        a, d, u = SRV.login(), as_("e2e-defender"), as_("e2e-user")
+        code, body, _ = a.post("/api/eppolicy", {"action": "save", "name": "E2E servers", "descr": "", "review": True, "es": False, "vr": True})
+        self.assertEqual(code, 200, body)
+        self.assertEqual(a.post("/api/eppolicy", {"action": "save", "name": "<b>x</b>", "review": True, "es": True, "vr": True})[0], 400)
+        code, view, _ = d.get("/api/eppolicy")
+        self.assertEqual(code, 200)
+        self.assertFalse(view["can_edit"])
+        self.assertIn("E2E servers", [g["name"] for g in view["groups"]])
+        self.assertTrue(any(g["fixed"] and g["name"] == "Unassigned devices" for g in view["groups"]))
+        self.assertTrue(a.get("/api/eppolicy")[1]["can_edit"])
+        self.assertEqual(d.post("/api/eppolicy", {"action": "delete", "id": body["id"]})[0], 403)
+        self.assertEqual(u.get("/api/eppolicy")[0], 403)
+        self.assertEqual(u.post("/api/eppolicy", {"action": "delete", "id": body["id"]})[0], 403)
+        self.assertIn("E2E servers", [g["name"] for g in a.get("/api/eppolicy")[1]["groups"]])
+        gid = body["id"]  # a group is a device class: its baseline is readable by defenders, editable / tunable by admins only
+        self.assertEqual(a.get(f"/api/eppolicy/baseline?id={gid}")[0], 200)
+        self.assertEqual(d.get(f"/api/eppolicy/baseline?id={gid}")[0], 200)
+        self.assertFalse(d.get(f"/api/eppolicy/baseline?id={gid}")[1]["can_edit"])
+        self.assertEqual(u.get(f"/api/eppolicy/baseline?id={gid}")[0], 403)
+        self.assertEqual(d.get(f"/api/eppolicy/tune?id={gid}")[0], 403)
+        self.assertEqual(a.get(f"/api/eppolicy/tune?id={gid}")[0], 200)
+        pol = {"action": "policy_save", "name": "E2E strict", "review": True, "es": True, "vr": False, "off": ["new-port"]}
+        self.assertEqual(d.post("/api/eppolicy", pol)[0], 403)
+        code, pb, _ = a.post("/api/eppolicy", pol)
+        self.assertEqual(code, 200, pb)
+        self.assertEqual(d.post("/api/eppolicy", {"action": "save", "id": gid, "name": "E2E servers", "pid": pb["pid"], "sens": "high"})[0], 403)
+        self.assertEqual(a.post("/api/eppolicy", {"action": "save", "id": gid, "name": "E2E servers", "pid": pb["pid"], "sens": "high"})[0], 200)
+        g = next(x for x in d.get("/api/eppolicy")[1]["groups"] if x["id"] == gid)
+        self.assertEqual((g["policy"], g["sens"], g["vr"]), ("E2E strict", "high", False))
 
 
 class UserScope(unittest.TestCase):

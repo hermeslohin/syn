@@ -38,18 +38,20 @@
       <a href="#/attack" data-r="attack">ATT&amp;CK</a>
       <a href="#/risk" data-r="risk">Risk</a>
       <a href="#/signotes" data-r="signotes">Event notes</a>
+      <a href="#/pinned" data-r="pinned">Pinned notes</a>
       <a href="#/issues" data-r="issues">Fix list <span id="issueCount" class="badge sev-medium" style="display:none"></span></a>
     </div></div>
     <div class="ngroup"><button type="button" class="ngh" aria-haspopup="true" aria-expanded="false">Network <span class="chev">▾</span></button><div class="ngm">
       <a href="#/netmap" data-r="netmap">Network map</a>
       <a href="#/lateral" data-r="lateral">Lateral movement</a>
-      <a href="#/dns" data-r="dns">DNS, TLS and IPs</a>
+      <a href="#/dns" data-r="dns">Network artifacts</a>
       <a href="#/traffic" data-r="traffic">Traffic map</a>
       <a href="#/netusers" data-r="netusers">Users</a>
     </div></div>
     <div class="ngroup"><button type="button" class="ngh" aria-haspopup="true" aria-expanded="false">Devices <span class="chev">▾</span></button><div class="ngm">
       <a href="#/devices" data-r="devices">Hosts</a>
       <a href="#/endpoints" data-r="endpoints">Endpoints</a>
+      <a href="#/devgroups" data-r="devgroups">Device groups</a>
       <a href="#/k8s" data-r="k8s">Kubernetes</a>
       <a href="#/k8smap" data-r="k8smap">Kubernetes map</a>
     </div></div>
@@ -60,7 +62,7 @@
       <a href="#/config" data-r="config">Configuration</a>
       <a href="#/training" data-r="training" class="admin-only">Model training</a>
       <a href="/esqreview" data-r="esqreview" class="admin-only" target="_blank" rel="noopener">ES query review</a>
-      <a href="#/settings" data-r="settings">Policy and Site</a>
+      <a href="#/eppolicy" data-r="eppolicy">Endpoint policy</a>
       <a href="#/audit" data-r="audit" class="admin-only">Audit log</a>
     </div></div>
   </nav>
@@ -92,6 +94,8 @@
 <script src="/netmap.js"></script>
 <script src="/tlsintel.js"></script>
 <script src="/endpointsdetail.js"></script>
+<script src="/ephelp.js"></script>
+<script src="/eppolicy.js"></script>
 <script src="/k8s.js"></script>
 <script src="/k8smap.js"></script>
 <script src="/aireview.js"></script>

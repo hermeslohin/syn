@@ -1,0 +1,47 @@
+title: "Syn auditd - Hostname or network configuration changed"
+id: f9dd5dda-2abb-53b0-8367-12bd8ffa7d5f
+status: experimental
+description: "Hostname, /etc/hosts, /etc/issue or network configuration changed outside the network managers. Keyed on the CIS audit rule key 'system-locale' (cis-auditd.sh)."
+references:
+    - https://www.cisecurity.org/benchmark/ubuntu_linux
+author: Syn (Hermes)
+date: 2026-12-10
+tags:
+    - attack.defense-evasion
+logsource:
+    product: linux
+    service: auditd
+detection:
+    selection:
+        event.dataset: 'auditd_manager.auditd'
+        auditd.message_type: 'syscall'
+        tags: 'system-locale'
+    filter_0:
+        process.executable|endswith:
+            - '/NetworkManager'
+            - '/systemd-networkd'
+            - '/netplan'
+            - '/cloud-init'
+            - '/systemd-hostnamed'
+            - '/dhclient'
+            - '/nm-dispatcher'
+            - '/systemd-resolved'
+    filter_1:
+        process.executable|startswith:
+            - '/usr/bin/dpkg'
+            - '/usr/bin/apt'
+            - '/usr/bin/apt-get'
+            - '/usr/bin/rpm'
+            - '/usr/bin/dnf'
+            - '/usr/bin/dnf5'
+            - '/usr/bin/yum'
+            - '/usr/libexec/packagekitd'
+            - '/usr/lib/snapd/snapd'
+            - '/snap/snapd/'
+            - '/usr/bin/unattended-upgrade'
+            - '/usr/bin/systemd-sysusers'
+            - '/usr/sbin/rpm'
+    condition: selection and not filter_0 and not filter_1
+falsePositives:
+    - Administrator activity
+level: low

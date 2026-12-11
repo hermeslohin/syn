@@ -32,7 +32,7 @@ window.CARD_INFO = {
 },
 "k8s|CIS Kubernetes benchmark": {
 "source": "kube_cis.py through each cluster's read-only Kubernetes API account (one box per cluster) (Configuration → Integrations → Kubernetes API): control-plane static pod flags, RBAC, pods, namespaces, network policies. GET requests only.",
-"use": "Fix failed checks or accept them with a reason in Settings → Endpoint policy → k8s → cis_accept. warn rows are lists to review by hand. Sections 1.1, 2 and 4 need node access and stay manual. Run now re-checks immediately; otherwise every 6 hours.",
+"use": "Fix failed checks or accept them with a reason in Settings → Endpoint policy → Endpoint findings → k8s → cis_accept. warn rows are lists to review by hand. Sections 1.1, 2 and 4 need node access and stay manual. Run now re-checks immediately; otherwise every 6 hours.",
 "what": "CIS Kubernetes Benchmark results for the checks the API can answer."
 },
 "k8smap|Kubernetes map": {
@@ -47,7 +47,7 @@ window.CARD_INFO = {
 },
 "k8s|Kubernetes findings": {
 "source": "k8s.py findings over the chosen window: Security Onion data only (container logs, Kubernetes events, API server metrics, SO alerts).",
-"use": "Each one is also raised by the watcher (every event window, default 5 min) and added to the nightly host findings (key prefix k8s-). Tune thresholds and exempt namespaces in Settings → Endpoint policy → k8s.",
+"use": "Each one is also raised by the watcher (every event window, default 5 min) and added to the nightly host findings (key prefix k8s-). Tune thresholds and exempt namespaces in Settings → Endpoint policy → Endpoint findings → k8s.",
 "what": "Kubernetes security problems found in this window."
 },
 "k8s|Security Onion data coverage": {
@@ -57,7 +57,7 @@ window.CARD_INFO = {
 },
 "k8s|Container-log security signals": {
 "source": "Container log lines (logs-kubernetes.container_logs) that match security phrases: reverse shells, miners, web-attack payloads, private keys, auth failures, access denied, TLS errors, crashes.",
-"use": "Click a row to open the pod with its logs. Rows marked [exempt] belong to namespaces exempted in Settings → Endpoint policy → k8s and raise no finding.",
+"use": "Click a row to open the pod with its logs. Rows marked [exempt] belong to namespaces exempted in Settings → Endpoint policy → Endpoint findings → k8s and raise no finding.",
 "what": "Security-relevant text in container logs, by pod and container."
 },
 "k8s|API server security": {
@@ -311,12 +311,12 @@ window.CARD_INFO = {
 "what": "Everything checked off elsewhere (baseline findings, fix-list items, endpoint findings, gateway events), newest first, with whether each is still present, fixed or absent in the selected snapshot. Items closed automatically show an 'auto-closed' AI verdict badge."
 },
 "checked|Cleared segmentation": {
-"source": "Your check-offs, saved in the Syn SQLite store on the dashboard host, matched against the violations analyze.py found using the zone rules in the network policy (Settings → Policy and Site).",
-"use": "Cleared flows are hidden from Posture, Risk and correlation. Uncheck one to bring it back. To make an exception permanent for everyone and the nightly analysis, add it to the network policy (Settings → Policy and Site) instead.",
+"source": "Your check-offs, saved in the Syn SQLite store on the dashboard host, matched against the violations analyze.py found using the zone rules in the network policy (Settings → Endpoint policy).",
+"use": "Cleared flows are hidden from Posture, Risk and correlation. Uncheck one to bring it back. To make an exception permanent for everyone and the nightly analysis, add it to the network policy (Settings → Endpoint policy) instead.",
 "what": "Network segmentation violations (traffic between zones that policy says should not happen) that you marked as expected, with why they were flagged and whether they still occur."
 },
 "devices|All hosts": {
-"source": "Zeek conn and DNS logs from Security Onion for the last 24 h (collect.py), names from DHCP/DNS and the DHCP-export inventory, zones and classes from the network policy (Settings → Policy and Site), finding counts from analyze.py baselines.",
+"source": "Zeek conn and DNS logs from Security Onion for the last 24 h (collect.py), names from DHCP/DNS and the DHCP-export inventory, zones and classes from the network policy (Settings → Endpoint policy), finding counts from analyze.py baselines.",
 "use": "Sort by Total or Ext peers to spot unusually busy devices; use the Known/Unknown/high-findings tiles above to filter. Click a row to open the per-host page with full detail, findings and charts.",
 "what": "Every internal host Syn has ever seen (the long-term device registry), with name, MAC, vendor, zone, device class, bytes sent/received, connections, external peers, DNS queries, finding count and last seen time. Traffic columns cover the selected time range; hosts with no traffic in it show a 'not in range' badge and zero counts. An 'unknown' badge marks devices not in the inventory; 'agent' marks hosts running Elastic Agent."
 },
@@ -359,6 +359,46 @@ window.CARD_INFO = {
 "source": "The notes knowledge base (kb.py). Written by event research and the event reviewer (✨) and by people on the host and endpoint pages (👤).",
 "use": "Search for a device, role or keyword. Click a device to open its page, where notes can be added or deleted.",
 "what": "Every note about every host and device, newest first."
+},
+"pinned|AI suggestions": {
+"source": "kb.db host_notes with a suggest reason and not yet pinned (the AI sets it through host_notes[].pin in event research).",
+"use": "Pin / Unpin (gold thumb tack) keeps or releases a note; ✎ edits it (an edited AI note becomes yours). The filter box and kind menu narrow every card. Pin a new note (top form) on a host, an executable, a domain or an IDS signature.",
+"what": "Notes the AI proposed keeping for good, with its reason. Accept pin pins and approves the note (never expires, never merged, the AI may no longer change it); Dismiss marks it rejected so it is never sent to the AI or proposed again. A 🛡️ benign IDS signature on a proposal only takes effect once accepted."
+},
+"pinned|Hosts": {
+"source": "kb.db host_notes / event_notes rows with pinned set (Security > Pinned notes, GET /api/kb/pinned).",
+"use": "Pin / Unpin (gold thumb tack) keeps or releases a note; ✎ edits it (an edited AI note becomes yours). The filter box and kind menu narrow every card. Pin a new note (top form) on a host, an executable, a domain or an IDS signature.",
+"what": "Pinned notes on devices, IP addresses / ranges, endpoints and Kubernetes workloads. A 🛡️ benign IDS signature here treats that Suricata signature as noise only when this device is the source; the same signature from any other device still alerts."
+},
+"pinned|Executables": {
+"source": "kb.db host_notes / event_notes rows with pinned set (Security > Pinned notes, GET /api/kb/pinned).",
+"use": "Pin / Unpin (gold thumb tack) keeps or releases a note; ✎ edits it (an edited AI note becomes yours). The filter box and kind menu narrow every card. Pin a new note (top form) on a host, an executable, a domain or an IDS signature.",
+"what": "Pinned notes on a process or file (path or binary name), e.g. why a tool is expected on this network."
+},
+"pinned|Domains": {
+"source": "kb.db host_notes / event_notes rows with pinned set (Security > Pinned notes, GET /api/kb/pinned).",
+"use": "Pin / Unpin (gold thumb tack) keeps or releases a note; ✎ edits it (an edited AI note becomes yours). The filter box and kind menu narrow every card. Pin a new note (top form) on a host, an executable, a domain or an IDS signature.",
+"what": "Pinned notes on domains (a domain note covers its subdomains)."
+},
+"pinned|Other artifacts": {
+"source": "kb.db host_notes / event_notes rows with pinned set (Security > Pinned notes, GET /api/kb/pinned).",
+"use": "Pin / Unpin (gold thumb tack) keeps or releases a note; ✎ edits it (an edited AI note becomes yours). The filter box and kind menu narrow every card. Pin a new note (top form) on a host, an executable, a domain or an IDS signature.",
+"what": "Pinned notes on other artifacts: accounts, hashes, TLS certificates, artifact IPs and DNS names."
+},
+"pinned|Signatures": {
+"source": "kb.db host_notes / event_notes rows with pinned set (Security > Pinned notes, GET /api/kb/pinned).",
+"use": "Pin / Unpin (gold thumb tack) keeps or releases a note; ✎ edits it (an edited AI note becomes yours). The filter box and kind menu narrow every card. Pin a new note (top form) on a host, an executable, a domain or an IDS signature.",
+"what": "Notes on an IDS signature itself. A pinned signature note marks it benign on EVERY device; prefer a host note so a new device generating it still alerts."
+},
+"pinned|Endpoint rules": {
+"source": "kb.db host_notes flagged with an endpoint findings rule list (exe: / path: / cmd: / port: subjects). hosts.py and osq.py read them through benignsig.policy_list.",
+"use": "Pin / Unpin (gold thumb tack) keeps or releases a value; ✎ edits it. Admins add values with Pin a new note (pick the kind, then the setting). Removing every value of a list brings back its built-in default.",
+"what": "The endpoint findings rule lists, one pinned note per value: package manager processes, package-managed paths, memfd-allowed programs, first-run-allowed programs, trusted tool paths, suspicious exec directories, sensitive files, suspicious command lines, service parents and suspicious outbound ports. They replaced the lists of the same name on Settings > Endpoint findings."
+},
+"pinned|Events": {
+"source": "kb.db event_notes with pinned set (written with the 📝 button; Security > Event notes edits them).",
+"use": "Pin / Unpin (gold thumb tack) keeps or releases a note; ✎ edits it (an edited AI note becomes yours). The filter box and kind menu narrow every card. Pin a new note (top form) on a host, an executable, a domain or an IDS signature.",
+"what": "People’s pinned event notes and verdicts. A verdict given with an expiry is not pinned until you pin it, which removes the expiry."
 },
 "signotes|IDS signatures": {
 "source": "People's event notes (kb.db event_notes, written with the 📝 button). Notes on IDS events (ids|<signature>), Expected / Benign verdicts whose artifacts include sig:<signature>, and notes on events whose label quotes the signature. Severity and alert count come from the current snapshot's IDS events.",
@@ -496,7 +536,7 @@ window.CARD_INFO = {
 "what": "Suricata IDS signatures that fired with this device as source or destination, with severity, verdict, role, hit count and last time."
 },
 "device|Identity": {
-"source": "MAC/vendor/hostname from Zeek conn and DHCP logs in Security Onion; zone and class from the network policy (Settings → Policy and Site) and your inventory; first/last/days seen from the Syn device registry kept across snapshots. A note may come from the scheduled AI triage.",
+"source": "MAC/vendor/hostname from Zeek conn and DHCP logs in Security Onion; zone and class from the network policy (Settings → Endpoint policy) and your inventory; first/last/days seen from the Syn device registry kept across snapshots. A note may come from the scheduled AI triage.",
 "use": "Check that the vendor and hostname match what you expect for this device. 'unknown' means it is not in your inventory: identify and add it. Several other IPs, or a very recent first-seen date, deserve a second look. Click the agent link for endpoint detail.",
 "what": "Who this device is: IP, MAC, vendor (from the MAC prefix), DHCP hostname, network zone and device class, inventory name, first/last seen and days seen, other IPs it has used, and any linked Elastic Agent host."
 },
@@ -531,7 +571,7 @@ window.CARD_INFO = {
 "what": "TLS server names (SNI) this IoT device connected to, with counts."
 },
 "device|IoT: domains contacted": {
-"source": "Zeek DNS logs from Security Onion, last 24 h, for devices classed as IoT in the network policy (Settings → Policy and Site).",
+"source": "Zeek DNS logs from Security Onion, last 24 h, for devices classed as IoT in the network policy (Settings → Endpoint policy).",
 "use": "IoT devices should talk to a small, stable set of vendor domains. Once the baseline has 3 days, a domain outside the learned set is flagged 'iot-new-domain' (medium).",
 "what": "Every registered domain this IoT device looked up, with counts. Forms its learned destination allowlist."
 },
@@ -596,7 +636,7 @@ window.CARD_INFO = {
 "what": "This device's overall risk score (0-100) and its rank among all hosts. Score = likelihood (exposure, weaknesses, threat activity, lateral reach, visibility gaps) x impact (1-5, how much a compromise would hurt the network) / 5."
 },
 "device|Segmentation violations": {
-"source": "Zeek internal flows from Security Onion, last 24 h, checked against zones and rules in the network policy (Settings → Policy and Site).",
+"source": "Zeek internal flows from Security Onion, last 24 h, checked against zones and rules in the network policy (Settings → Endpoint policy).",
 "use": "Each row shows source, destination, port and reason. Answered connections matter most. Either fix the firewall rule or, if expected, clear it in the policy so it stops being flagged.",
 "what": "Internal connections involving this device that break your zone rules (e.g. IoT reaching servers, DMZ reaching the LAN)."
 },
@@ -761,8 +801,8 @@ window.CARD_INFO = {
 "what": "Bar chart of how many telemetry documents each endpoint sent in the collection window (syslog, auth, Defend process events and agent logs combined)."
 },
 "issues|Cleared segmentation": {
-"source": "Your check-offs stored in the dashboard database, compared with this snapshot's segmentation violations from analyze.py (the network policy (Settings → Policy and Site)).",
-"use": "Cleared flows are hidden from Posture and Risk and shown as allowed on Lateral movement. Uncheck to bring one back. To make it permanent for everyone, add it to the allow list in the network policy (Settings → Policy and Site).",
+"source": "Your check-offs stored in the dashboard database, compared with this snapshot's segmentation violations from analyze.py (the network policy (Settings → Endpoint policy)).",
+"use": "Cleared flows are hidden from Posture and Risk and shown as allowed on Lateral movement. Uncheck to bring one back. To make it permanent for everyone, add it to the allow list in the network policy (Settings → Endpoint policy).",
 "what": "Segmentation-policy flows you marked as expected, with why they were flagged, whether they were seen in this snapshot, and when you cleared them."
 },
 "issues|Fixed": {
@@ -796,22 +836,22 @@ window.CARD_INFO = {
 "what": "Open misconfigurations and security suggestions seen in 2 or more snapshots, with severity, where, how many times seen out of checks run, first/last seen and fix instructions."
 },
 "lateral|Admin sessions": {
-"source": "lateral.py from Zeek, endpoint login logs and endpoint commands, last 24 h. High = 10+ failed logins, 3+ invalid users, or 3+ failures then success; medium = any failure or 5+ refused; low = few refused or not allowed by the network policy (Settings → Policy and Site).",
-"use": "Check high and medium rows first and confirm you recognise the accounts. Click a row to see the link in the graph panel. Tick the check box once reviewed — it moves to Checked admin sessions. Add expected admin paths to the network policy (Settings → Policy and Site) allow.",
+"source": "lateral.py from Zeek, endpoint login logs and endpoint commands, last 24 h. High = 10+ failed logins, 3+ invalid users, or 3+ failures then success; medium = any failure or 5+ refused; low = few refused or not allowed by the network policy (Settings → Endpoint policy).",
+"use": "Check high and medium rows first and confirm you recognise the accounts. Click a row to see the link in the graph panel. Tick the check box once reviewed — it moves to Checked admin sessions. Add expected admin paths to the network policy (Settings → Endpoint policy) allow.",
 "what": "Every internal admin session (SSH, RDP, PsExec/SMB, WMI, WinRM, VNC, Docker, Kubernetes, remote support) with risk, outcome, accounts, login and connection counts, and why it was rated."
 },
 "lateral|Checked admin sessions": {
 "source": "Your check-offs stored in the dashboard database (keyed by source, target and protocol), matched against this snapshot's admin sessions.",
-"use": "Reviewed sessions live here so the main list shows only what still needs a look. Uncheck a row to move it back. Checking off does not change risk scoring; use the network policy (Settings → Policy and Site) allow for that.",
+"use": "Reviewed sessions live here so the main list shows only what still needs a look. Uncheck a row to move it back. Checking off does not change risk scoring; use the network policy (Settings → Endpoint policy) allow for that.",
 "what": "Admin sessions you have checked off, with when you checked them and the same risk, outcome and login details as the main list."
 },
 "lateral|Cleared segmentation": {
-"source": "Your check-offs stored in the dashboard database, compared with this snapshot's segmentation violations from analyze.py (the network policy (Settings → Policy and Site)).",
-"use": "These show as allowed on Lateral movement and are hidden from Posture and Risk. Uncheck to bring one back; add it to the allow list in the network policy (Settings → Policy and Site) to make it permanent.",
+"source": "Your check-offs stored in the dashboard database, compared with this snapshot's segmentation violations from analyze.py (the network policy (Settings → Endpoint policy)).",
+"use": "These show as allowed on Lateral movement and are hidden from Posture and Risk. Uncheck to bring one back; add it to the allow list in the network policy (Settings → Endpoint policy) to make it permanent.",
 "what": "Segmentation-policy flows you marked as expected, with why they were flagged, whether they were seen in this snapshot, and when you cleared them."
 },
 "lateral|Connections shown": {
-"source": "lateral.py over Zeek conn logs (internal to internal only, last 24 h), classified against the network policy (Settings → Policy and Site): policy violations, repeated failed admin attempts and internal scans are risky, allowed admin access is separate.",
+"source": "lateral.py over Zeek conn logs (internal to internal only, last 24 h), classified against the network policy (Settings → Endpoint policy): policy violations, repeated failed admin attempts and internal scans are risky, allowed admin access is separate.",
 "use": "Change Show or Focus host above to filter. Sort by score; high and medium links need a look. Click a row to see details in the side panel.",
 "what": "Table of the internal host-to-host links currently shown in the graph, with risk level, score, zones, the risky ports and reasons, connection counts and bytes."
 },
@@ -831,12 +871,12 @@ window.CARD_INFO = {
 "what": "Every internal host Syn knows about, with zone, name, IP, MAC, vendor, class, whether active this snapshot, in the inventory, running an endpoint agent, plus risk and open issues."
 },
 "netmap|Zones": {
-"source": "Zones and subnets from the network policy (Settings → Policy and Site); hosts merged from live traffic (Zeek), DHCP inventory, the baseline device registry and UniFi clients; risk from risk.py and issues from the Fix list.",
+"source": "Zones and subnets from the network policy (Settings → Endpoint policy); hosts merged from live traffic (Zeek), DHCP inventory, the baseline device registry and UniFi clients; risk from risk.py and issues from the Fix list.",
 "use": "Look for zones with unknown hosts or a high max risk. Click the riskiest host to open it.",
 "what": "Summary of each network zone: subnet, gateway, number of hosts, how many were active, unknown hosts, open issues, the highest risk score and the riskiest host."
 },
 "overview|Devices by zone": {
-"source": "Device IPs from Zeek traffic in the snapshot, mapped to zones using the subnet ranges in the network policy (Settings → Policy and Site). '?' means the address is outside every defined zone.",
+"source": "Device IPs from Zeek traffic in the snapshot, mapped to zones using the subnet ranges in the network policy (Settings → Endpoint policy). '?' means the address is outside every defined zone.",
 "use": "Click a slice to open Hosts filtered to that zone. Devices in '?' or an unexpected zone may be misconfigured or unknown and are worth checking.",
 "what": "How many devices seen in the window fall into each network zone, for example main, IoT, servers or guest."
 },
@@ -966,7 +1006,7 @@ window.CARD_INFO = {
 "what": "Internet addresses on a threat or scanner list that connected in to your devices, with feeds, connection count, targets and ports."
 },
 "security|Malicious JA / internal scans / detections": {
-"source": "JA3 from Zeek TLS logs checked against the abuse.ch SSLBL JA3 list; scans from Zeek conn logs (failed connections to 20+ internal hosts or 40+ ports, thresholds in the network policy (Settings → Policy and Site)); detections from Security Onion's detections index. All last 24 h.",
+"source": "JA3 from Zeek TLS logs checked against the abuse.ch SSLBL JA3 list; scans from Zeek conn logs (failed connections to 20+ internal hosts or 40+ ports, thresholds in the network policy (Settings → Endpoint policy)); detections from Security Onion's detections index. All last 24 h.",
 "use": "JA3 matches alone are weak because common TLS libraries collide with old malware entries; they matter when the destination is also threat-listed. An unexpected scanner or any detection hit needs a look.",
 "what": "Three short lists: TLS client fingerprints (JA3) matching known malware, internal devices that look like they are scanning, and Security Onion detection rule hits."
 },
@@ -981,12 +1021,12 @@ window.CARD_INFO = {
 "what": "Background notes on an event: what the AI looked up about signatures, domains, software or behaviour seen in this snapshot, with sources."
 },
 "security|Segmentation violations": {
-"source": "Zeek conn logs from Security Onion, last 24 h, internal-to-internal flows checked against the network policy (Settings → Policy and Site) zones, device classes, sensitive ports and allow rules. High: DMZ initiating inward, or IoT/camera reaching servers or using admin ports; medium: admin ports between hosts; low: cross-zone access.",
+"source": "Zeek conn logs from Security Onion for the selected time range (only flows seen inside it), internal-to-internal flows checked against the network policy (Settings → Endpoint policy) zones, device classes, sensitive ports and allow rules. High: DMZ initiating inward, or IoT/camera reaching servers or using admin ports; medium: admin ports between hosts; low: cross-zone access.",
 "use": "If a flow is expected, tick the green Clear box (it disappears; use “show checked” on the card to bring it back). Answered connections matter more than refused attempts. Use 💬 Ask AI if unsure.",
 "what": "Internal connections between zones or devices that the zone policy does not allow, with severity, ports, connection counts, answered count and reason."
 },
 "security|Software inventory from traffic": {
-"source": "Zeek software log from Security Onion, last 24 h or more.",
+"source": "Zeek software log from Security Onion for the selected time range only (software seen on the wire inside it, with when).",
 "use": "Look for old versions: rules flag OpenSSH below 9, Internet Explorer, Chrome below 120 and Firefox below 115 as outdated. Software new to a device raises a low finding once the baseline is ready.",
 "what": "Software names and versions Zeek identified from network traffic, such as SSH servers, browsers and HTTP clients, per device."
 },
@@ -1047,7 +1087,7 @@ window.CARD_INFO = {
 },
 "threatintel|Malware / exploit-class IDS events": {
 "source": "Suricata alerts from Security Onion, last 24 h, filtered by a keyword pattern on signature category and name.",
-"use": "Sort by alert count and look at source and destination hosts. A 'yes' under Tuned benign means the signature is in the Known benign list (Settings → Policy and Site) and has been judged harmless. The Verdict column shows the last verdict on each rule (tap for the reason). Anything outbound from an internal host is the priority.",
+"use": "Sort by alert count and look at source and destination hosts. A 'yes' under Tuned benign means the signature is in the Known benign list (Settings → Endpoint policy) and has been judged harmless. The Verdict column shows the last verdict on each rule (tap for the reason). Anything outbound from an internal host is the priority.",
 "what": "Suricata IDS signatures in this window whose name or category points to malware, C2, exploits, botnets, mining, ransomware, phishing or admin/user compromise attempts, or with severity 1."
 },
 "threatintel|Newly registered domains": {
@@ -1156,7 +1196,7 @@ window.CARD_INFO = {
 "what": "Line chart of total network bytes and internet upload for each baseline snapshot over time."
 },
 "traffic|Zone-to-zone matrix": {
-"source": "Zeek conn logs from Security Onion, last 24 h, internal-to-internal only (broadcast and self traffic excluded); zones come from the CIDRs in the network policy (Settings → Policy and Site).",
+"source": "Zeek conn logs from Security Onion, last 24 h, internal-to-internal only (broadcast and self traffic excluded); zones come from the CIDRs in the network policy (Settings → Endpoint policy).",
 "use": "Hover a cell to see its top ports. Traffic within a zone and from trusted zones to infrastructure is normal. Cells going from IoT, cameras or guest zones into server or personal zones are what segmentation should block; see Segmentation violations on Posture.",
 "what": "Heat map of internal traffic between network zones: each cell shows connections and bytes from one zone to another."
 },

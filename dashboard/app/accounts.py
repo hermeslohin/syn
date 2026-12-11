@@ -30,7 +30,6 @@ VIA = "correlation profile"
 MIN_IP_EVENTS = {"int": 5, "ext": 3}   # events (summed over reports) before an IP is "frequent"
 MAX_IP_NOTES = 25
 _IP = re.compile(r"^\d{1,3}(\.\d{1,3}){3}$")
-_NEWUSER = re.compile(r"(?:new|delete[d]?|removed) user: name=([A-Za-z_][\w.-]{0,31})")
 
 
 def _db():
@@ -87,10 +86,6 @@ def observations(raw, admin):
             c = int(r.get("count") or 1)
             bad = bool(r.get("error"))
             out.append((u, r.get("host") or "", "as " + str(r.get("as") or "root"), str(r.get("command") or "")[:120], "sudo", _hour(r.get("last")), 0 if bad else c, c if bad else 0, c))
-    for r in A.get("account_changes") or []:
-        m = _NEWUSER.search(str(r.get("message") or ""))
-        if m:
-            out.append((m.group(1), r.get("host") or "", "", str(r.get("process") or ""), "account-change", _hour(r.get("at")), 1, 0, 1))
     for a in admin or []:
         hrs = {_hour(a.get("first")), _hour(a.get("last"))}
         for u, v in (a.get("users") or {}).items():
@@ -168,8 +163,6 @@ def overview(user=None, all_snaps=0):
             flags.append("has failures")
         if u in ("root", "administrator", "admin") or d["sudo"] or d["kinds"].get("sudo"):
             flags.append("privileged")
-        if d["kinds"].get("account-change"):
-            flags.append("created/removed")
         t0, t1 = _snap_time(ss[0]), _snap_time(newest)
         if len(ss) <= 1 and newest in d["snaps"] and len(snaps) > 3:
             flags.append("new")

@@ -303,8 +303,9 @@ class TestCfg(StoreCase):
         """<repo>/policy.json is a cfg document: jdump/jload/jexists/jmtime use the cfg table, not the file.
         REQ: STO-02
         """
-        p = os.path.join(store.HERE, "known_benign.json")
-        self.assertEqual(store.cfg_doc(p), "known_benign")
+        self.assertIsNone(store.cfg_doc(os.path.join(store.HERE, "known_benign.json")))  # retired: pinned notes now
+        p = os.path.join(store.HERE, "host_policy.json")
+        self.assertEqual(store.cfg_doc(p), "host_policy")
         self.assertIsNone(store.cfg_doc(os.path.join(store.HERE, "site.example.json")))
         self.assertIsNone(store.cfg_doc(os.path.join(self.tmp, "policy.json")))
         self.assertFalse(store.jexists(p))

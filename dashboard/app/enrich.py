@@ -20,7 +20,7 @@ CLI (runs inside the dashboard container; host wrapper: netmon/enrich.sh):
 Each work item carries the owner's event notes (`user_notes`, authoritative guidance) and the host notes of the
 internal hosts involved (`host_notes`, {ip: [...]}) so the run decides with what earlier runs and the owner know.
 """
-import json, os, re, sqlite3, sys, time
+import json, os, re, sqlite3, sys, threading, time
 
 import esk
 
@@ -265,7 +265,7 @@ def _stored_events(eids):
     return out
 
 
-def _events(sid=None, everything=False, limit=40, hosts=60, idsq_max=40, gw_max=30, only=None):
+def _events(sid=None, everything=False, limit=40, hosts=60, idsq_max=40, gw_max=30, only=None, recent=False):
     """Work list for the enrichment run: one entry per note key (alert families and repeat findings collapse),
     events without a note first, most severe first, capped at `limit` (0 = no cap). Endpoint host findings
     (hf|..., the Posture "Host findings" box) are always included, whatever their severity, in their own
@@ -274,7 +274,8 @@ def _events(sid=None, everything=False, limit=40, hosts=60, idsq_max=40, gw_max=
     and so do UniFi gateway events (gw|..., the Posture "Gateway events" card; quota `gw_max`, any severity)."""
     import server, corr_llm, research_cfg as RC, review_cfg as VC
     sid = sid or (server.snapshots() or [{"id": ""}])[-1]["id"]
-    res = corr_llm.apply(server.correlation(sid))
+    # recent=True (page views): the last built map, never waiting on a rebuild (server.correlation_recent)
+    res = corr_llm.apply(server.correlation_recent(sid)[0] if recent else server.correlation(sid))
     if not res or res.get("error"):
         return {"snapshot": sid, "error": "no correlation for snapshot"}
     modes = VC.get()["modes"]  # admin-chosen review / queue / test / skip per event category (AI pipeline pages)
@@ -399,15 +400,26 @@ def _events(sid=None, everything=False, limit=40, hosts=60, idsq_max=40, gw_max=
 
 
 _QCACHE = {}
+_QBG = threading.Lock()  # one background refresh of the queue work list at a time
 
 
 def _events_cached(ttl=30):
     """_events() shared by the AI-review status, the queue list and the test-mode ids for `ttl` seconds: the
     work-list build (difflib similarity over earlier notes) costs ~0.5 s and all three read the same result.
-    _QCACHE.clear() (settings changes, research requests) drops it."""
-    if time.time() - _QCACHE.get("ev_t", 0) > ttl or "ev" not in _QCACHE:
-        _QCACHE.update(ev=_events(), ev_t=time.time())
-    return _QCACHE["ev"]
+    _QCACHE.clear() (settings changes, research requests) drops it. Once built, an expired result is still returned
+    at once and rebuilt in the background (the rebuild took 5-12 s on a busy server and held AI pipeline monitoring)."""
+    if "ev" not in _QCACHE:
+        _QCACHE.update(ev=_events(recent=True), ev_t=time.time())  # page views only: a map one alert old is fine
+    elif time.time() - _QCACHE.get("ev_t", 0) > ttl and _QBG.acquire(blocking=False):
+        def _refresh():
+            try:
+                _QCACHE.update(ev=_events(recent=True), ev_t=time.time())
+            except Exception as e:  # noqa: BLE001
+                print(f"enrich queue refresh: {type(e).__name__}: {e}", file=sys.stderr)
+            finally:
+                _QBG.release()
+        threading.Thread(target=_refresh, daemon=True, name="queue-refresh").start()
+    return _QCACHE.get("ev") or _events(recent=True)
 
 
 def _requested(E, notes, ak):

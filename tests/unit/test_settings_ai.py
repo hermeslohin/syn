@@ -174,6 +174,20 @@ class Models(_Base):
         self.assertEqual((c["provider"], c["model"], c["by"]), ("lmstudio", "local-a", "admin2"))
         self.assertEqual(chat.default_model(), {"provider": "lmstudio", "model": "local-a"})
 
+    def test_reuse_hours(self):
+        """REQ: LLM-23, SET-66"""
+        self.assertEqual(corr_llm.config()["reuse"]["hours"], 24)
+        self.assertEqual(corr_llm.reuse_s(), 24 * 3600)
+        self.assertEqual(corr_llm.set_reuse(6, "admin")["hours"], 6)
+        self.assertEqual(corr_llm.reuse_s(), 6 * 3600)
+        self.assertEqual(corr_llm.set_reuse(0, "admin")["hours"], 0)
+        self.assertEqual(corr_llm.reuse_s(), 0)
+        for bad in (-1, 721, "x", None):
+            with self.assertRaises(ValueError):
+                corr_llm.set_reuse(bad, "admin")
+        self.assertEqual(corr_llm.config()["reuse"]["hours"], 0)
+        corr_llm.set_reuse(24, "admin")
+
     def test_chat_es_switch(self):
         """Ask AI may search Elasticsearch by default; switching it off removes the search tool from the chat.
         REQ: SET-23"""
@@ -256,7 +270,10 @@ class Lookups(_Base):
         with mock.patch.object(corr_llm, "_complete", fake), mock.patch.object(corr_llm, "broker", return_value={"total": 0}) as b:
             corr_llm._ask_full({"provider": "lmstudio", "model": "m"}, {"type": "ids", "label": "x", "t0": None}, [],
                                es_max=es["max"] if es["enabled"] else 0)
-        self.assertEqual(b.call_count, 2)
+        # two searches from the budget; Syn's reversed retry of a one-sided 0-hit search is not a search of its own
+        sent = [c.args[1]["query"]["match"] for c in b.call_args_list]
+        self.assertEqual(len([m for m in sent if "source.ip" in m]), 2)
+        self.assertEqual(b.call_count, 4)
 
 
 # ---------------------------------------------------------------- corr_llm: review limits

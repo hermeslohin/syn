@@ -23,7 +23,11 @@ try:
     POLICY = store.cfg_load("host_policy").get("osquery", {})
 except Exception:  # noqa: BLE001
     POLICY = {}
-SYS_BIN = tuple(POLICY.get("package_managed_prefixes", ["/usr/bin/", "/usr/sbin/", "/bin/", "/sbin/", "/usr/lib", "/lib"]))
+try:
+    import benignsig  # package-managed paths are pinned notes now (flag package_managed_prefixes)
+    SYS_BIN = tuple(benignsig.policy_list("package_managed_prefixes", POLICY.get("package_managed_prefixes", ["/usr/bin/", "/usr/sbin/", "/bin/", "/sbin/", "/usr/lib", "/lib"])))
+except Exception:  # noqa: BLE001 - notes store unreadable: the settings value / defaults
+    SYS_BIN = tuple(POLICY.get("package_managed_prefixes", ["/usr/bin/", "/usr/sbin/", "/bin/", "/sbin/", "/usr/lib", "/lib"]))
 USER_WRITABLE = ("/home/", "/tmp/", "/var/tmp/", "/dev/shm/", "/run/user/")
 
 

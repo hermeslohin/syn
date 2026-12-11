@@ -42,8 +42,7 @@ IMPACT_BY_CLASS = {"infra": 5, "server": 5, "k8s": 4, "work": 4, "personal": 3, 
                    "media": 2, "game": 2, "iot": 2}
 IMPACT_BY_ROLE = {"protected": 5, "mgmt": 4, "dmz": 3, "user": 3, "iot": 2}
 _LEGACY_ROLE = {"dmz": "dmz", "servers": "protected", "k8s": "protected", "ai": "protected"}  # zone names used before zone_roles existed
-IMPACT_OVERRIDE = {**{ip: (5, why) for ip, why in (SITE.get("crown_jewels") or {}).items()},  # crown jewels (the site settings (More → Settings))
-                   "UniFi gateway": (5, "gateway/firewall for every network")}
+IMPACT_OVERRIDE = {"UniFi gateway": (5, "gateway/firewall for every network")}  # + crown jewels: pinned notes flagged crown_jewel (compute())
 HOST_IP = dict(SITE.get("host_ips") or {})  # endpoint host name -> IP (the site settings (More → Settings))
 EPHEMERAL = 32768
 ICMP_PORTS = {"0", "3", "4", "8", "11"}
@@ -133,8 +132,47 @@ def exposed_services(d):
     return out
 
 
-def _benign(sig, kb):
-    return any(k.lower() in sig.lower() for k in (kb.get("signatures") or {}))
+def _benign_rules(kb, kind="sig"):
+    """Benign rules from pinned notes (benignsig.rules); tests pass their own as known_benign["_benign_rules"] /
+    ["_beacon_rules"]."""
+    k = "_benign_rules" if kind == "sig" else f"_{kind}_rules"
+    if k in kb:
+        return kb[k]
+    try:
+        import benignsig
+        return benignsig.rules(kind=kind)
+    except Exception as e:  # noqa: BLE001 - no notes store: nothing is muted
+        print(f"(benign {kind} notes: {e})", file=_sys.stderr)
+        return []
+
+
+def _dom_benign(b, src, rs):
+    import benignsig
+    return bool(benignsig.dom_benign(b.get("name") or b.get("domain"), src, rs) or benignsig.dom_benign(b.get("domain"), src, rs))
+
+
+def _labels():
+    try:
+        import benignsig
+        return benignsig.labels()
+    except Exception as e:  # noqa: BLE001 - names are decoration
+        print(f"(ip labels: {e})", file=_sys.stderr)
+        return {}
+
+
+def _flags(flag):
+    try:
+        import benignsig
+        return benignsig.flags(flag)
+    except Exception as e:  # noqa: BLE001 - no notes store: no flagged devices
+        print(f"(flagged notes: {e})", file=_sys.stderr)
+        return {}
+
+
+def _benign(sig, ip, rs):
+    """A person pinned a note saying this signature is benign on this source (or on every device)."""
+    import benignsig
+    return benignsig.benign(sig, ip, rs) is not None
 
 
 def compute(raw, analysis, tracker, policy, known_benign):
@@ -142,6 +180,11 @@ def compute(raw, analysis, tracker, policy, known_benign):
     zones = (policy or {}).get("zones") or {}
     classes = (policy or {}).get("device_classes") or {}
     kb = known_benign or {}
+    brules = _benign_rules(kb)
+    bdrules = _benign_rules(kb, "beacon")
+    labels = kb["_labels"] if "_labels" in kb else _labels()
+    jewels = kb["_crown_jewels"] if "_crown_jewels" in kb else _flags("crown_jewel")
+    overrides = {**{ip: (5, why) for ip, why in jewels.items()}, **IMPACT_OVERRIDE}  # crown jewels: pinned notes flagged crown_jewel
     cleared = seg_cleared(policy)
     open_issues = [i for i in (tracker or {}).get("open") or [] if seg_key_issue(i["key"]) not in cleared or not cleared]
 
@@ -227,7 +270,7 @@ def compute(raw, analysis, tracker, policy, known_benign):
         v_by_t.setdefault("UniFi gateway", []).extend(v_by_t.pop(ip))
     # merge case-variants of endpoint host names
     for k in list(v_by_t):
-        if k and k not in devices and k != k.lower() and k not in IMPACT_OVERRIDE:
+        if k and k not in devices and k != k.lower() and k not in overrides:
             v_by_t.setdefault(k.lower(), []).extend(v_by_t.pop(k))
     targets = {ip for ip in devices if not infra_addr(ip)} | {k for k in v_by_t if k}
     rows = []
@@ -264,11 +307,11 @@ def compute(raw, analysis, tracker, policy, known_benign):
         th += sum({"high": 6, "medium": 3, "low": 1}.get(f.get("severity"), 0) for f in hf)
         if hf:
             drivers.append(("threat", f"{len(hf)} behaviour anomalies ({', '.join(sorted({f['kind'] for f in hf})[:3])})"))
-        ids = [(s["name"], s["src"].get(t, 0)) for s in sigs if t in (s.get("src") or {}) and not _benign(s["name"], kb)]
+        ids = [(s["name"], s["src"].get(t, 0)) for s in sigs if t in (s.get("src") or {}) and not _benign(s["name"], t, brules)]
         if ids:
             th += min(10, 3 * len(ids))
             drivers.append(("threat", f"IDS: {ids[0][0][:60]}" + (f" +{len(ids) - 1}" if len(ids) > 1 else "")))
-        bc = [b for b in beacons if b.get("src") == t and not any(dm in (b.get("domain") or "") for dm in (kb.get("beacon_domains") or {}))]
+        bc = [b for b in beacons if b.get("src") == t and not _dom_benign(b, t, bdrules)]
         if bc:
             th += min(8, 3 * len(bc))
             drivers.append(("threat", f"{len(bc)} beacon-like pattern(s), e.g. {bc[0].get('name') or bc[0].get('dst')}"))
@@ -318,8 +361,8 @@ def compute(raw, analysis, tracker, policy, known_benign):
         comp["visibility"] = min(10, vg)
 
         likelihood = min(100, sum(comp.values()))
-        if t in IMPACT_OVERRIDE:
-            impact, iwhy = IMPACT_OVERRIDE[t]
+        if t in overrides:
+            impact, iwhy = overrides[t]
         elif role(z) == "dmz":
             impact, iwhy = 3, "DMZ host - isolated by design, but a pivot point if segmentation leaks"
         elif not is_ip:
@@ -330,7 +373,7 @@ def compute(raw, analysis, tracker, policy, known_benign):
         score = round(likelihood * impact / 5, 1)
         if score <= 0 and not vs:
             continue
-        name = (d.get("name") or (raw.get("inventory_ips") or {}).get(t) or (kb.get("names") or {}).get(t) or t) if is_ip else t
+        name = (d.get("name") or (raw.get("inventory_ips") or {}).get(t) or labels.get(t) or t) if is_ip else t
         rows.append({"id": t, "ip": t if is_ip else "", "name": name, "zone": z, "class": cls, "score": score,
                      "likelihood": round(likelihood, 1), "impact": impact, "impact_why": iwhy,
                      "components": comp, "drivers": [{"type": a, "text": b} for a, b in drivers],
@@ -371,6 +414,7 @@ def k8s_rows(raw, kpol=None, kb=None):
     if not W:
         return [], []
     kpol, kb = kpol or {}, kb or {}
+    brules = _benign_rules(kb)  # IDS signatures a pinned note marks benign (same rule as for hosts)
     imp_over = kpol.get("impact") or {}  # host_policy k8s.impact {"ns" or "ns/name": [1-5, "why"]}
     scans = {}
     for r in (k.get("images_scan") or {}).get("images") or []:
@@ -448,7 +492,7 @@ def k8s_rows(raw, kpol=None, kb=None):
             th += min(8, 4 * len(me))
             drivers.append(("threat", f"Kubernetes security events: {', '.join(sorted({x['reason'] for x in me})[:3])}"))
         ma = [a for a in alerts if ips & set((a.get("src") or []) + (a.get("dst") or []))]
-        mi = [sg["name"] for sg in ids if ips & set(sg.get("src") or {}) and not _benign(sg["name"], kb)]
+        mi = [sg["name"] for sg in ids if ips & set(sg.get("src") or {}) and not all(_benign(sg["name"], i, brules) for i in ips & set(sg.get("src") or {}))]
         if ma or mi:
             th += min(10, 3 * (len(ma) + len(mi)))
             drivers.append(("threat", f"IDS: {((ma and ma[0]['rule']) or mi[0])[:60]}"))

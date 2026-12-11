@@ -33,7 +33,7 @@ USER_GET = {"/api/tuning", "/api/me", "/api/account", "/api/site", "/api/alerts"
 USER_POST = {"/api/logout", "/api/account/password", "/api/account/welcome", "/api/push/subscribe", "/api/push/unsubscribe", "/api/push/test",
              "/api/alerts/read", "/api/kb/event", "/api/audit/view", "/api/research/request"}  # /api/kb/event: own notes on own devices' events only (checked below)
 ADMIN_POST = ("/api/users", "/api/config/", "/api/llm/config", "/api/llm/esqueries", "/api/llm/websearch", "/api/llm/lookupplan", "/api/llm/velociraptor", "/api/llm/webcache", "/api/llm/clef", "/api/llm/notes", "/api/llm/research", "/api/llm/review", "/api/aireview/clear-", "/api/llm/providers",
-              "/api/llm/chat-es", "/api/llm/chat-vr", "/api/esqreview", "/api/esqgrade")  # chat-es: an Elasticsearch-search switch (ACCESS_CONTROL.md: admin only)
+              "/api/llm/chat-es", "/api/llm/chat-vr", "/api/llm/reuse", "/api/eppolicy", "/api/esqreview", "/api/esqgrade")  # chat-es: an Elasticsearch-search switch (ACCESS_CONTROL.md: admin only)
 DEFENDER_POST = ("/api/llm/review-limits",)  # analyst work (Review limits, suppress rules): defenders too, despite the /api/llm/review prefix
 
 
@@ -177,7 +177,7 @@ def _cache_put(path, mt, val):
 
 def load_json(path, default=None):
     cd = store.cfg_doc(path)
-    if cd:  # policy / host_policy / known_benign / site: tables in the cfg table
+    if cd:  # policy / host_policy / site: tables in the cfg table
         return store.cfg_load(cd, shared=True) if store.cfg_has(cd) else default
     dn = store.doc_name(path)
     if dn:  # snapshots / time ranges / job state live in the SQLite docs table
@@ -403,8 +403,35 @@ def registry():
         "watch_state": store.mutes(),
         "policy": load_json(os.path.join(ROOT, "policy.json"), {}),
         "host_policy": load_json(os.path.join(ROOT, "host_policy.json"), {}),
-        "known_benign": load_json(os.path.join(ROOT, "known_benign.json"), {}),
+        "benign_rules": _benign_rules(),  # pinned notes that mark an IDS signature benign on a device (kb.benign_rules)
+        "ip_labels": _note_policy("labels"),  # pinned role notes on an IP (replaced Known benign > names)
+        "flags": {f: sorted(_note_policy("flags", f)) for f in ("honeypot", "crown_jewel")},  # flagged pinned notes (replaced site settings)
     }
+
+
+DEFENDER_FLAGS = ("crown_jewel",)  # flags a network defender may set / remove too (risk triage, not a detection setting)
+
+
+def admin_flag(flag):
+    """A note flag only an admin may add, edit, pin, unpin or delete (every flag except DEFENDER_FLAGS)."""
+    return bool(flag) and flag not in DEFENDER_FLAGS
+
+
+def _note_policy(fn, *a):
+    try:
+        import benignsig
+        return getattr(benignsig, fn)(*a)
+    except Exception as e:  # noqa: BLE001 - the page still loads without them
+        print(f"(note policy {fn}: {e})", file=sys.stderr)
+        return {}
+
+
+def _benign_rules():
+    try:
+        return kb.benign_rules()
+    except Exception as e:  # noqa: BLE001 - the page still loads without them
+        print(f"(benign rules: {e})", file=sys.stderr)
+        return []
 
 
 def device_catalog():
@@ -495,11 +522,11 @@ def tuning_info():
         sec = pol.get(k) or {}
         eff[k] = {**eff[k], **{sk: sec[sk] for sk in extras.SCOPE_KEYS if sec.get(sk)}}
     out = {key: {"title": title, "kinds": rx, "values": eff[key], "doc": pol.get("_doc_" + key) or "",
-                 "link": "#/settings/policy"} for rx, key, title in TUNING}
+                 "link": "#/eppolicy/policy"} for rx, key, title in TUNING}
     for n, row in extras.spike_cfg(pol=pol).items():
         d = extras.SPIKES[n]
         out["spike_" + n] = {"title": d["title"] + " (spike_thresholds)", "kinds": "^" + d["kind"] + "$", "values": row,
-                             "doc": d["desc"] + " " + extras.SPIKE_COMMON, "link": "#/settings/policy"}
+                             "doc": d["desc"] + " " + extras.SPIKE_COMMON, "link": "#/eppolicy/policy"}
     return {"settings": out}
 
 
@@ -742,10 +769,6 @@ def cfg_validate(doc, data):
             ipaddress.ip_network(str(data.get("internal_cidr") or "10.0.0.0/8"), strict=False)
             if not isinstance(data.get("internal_prefixes"), list) or not data["internal_prefixes"]:
                 return "internal_prefixes needs at least one prefix"
-        if doc == "known_benign":
-            for k in ("signatures", "names"):
-                if not isinstance(data.get(k), dict):
-                    return f"{k} must be a table of name -> reason"
     except (re.error, ValueError) as e:
         return f"invalid value: {e}"
     return None
@@ -936,6 +959,37 @@ def correlation_labels(sid):
     event labels (Decisions on AI pipeline monitoring), so they do not wait for a rebuild. Builds when there is none."""
     hit = _CORR.get(resolve_sid(sid))
     return hit[1] if hit else correlation(sid)
+
+
+_CORR_BG = threading.Lock()  # at most one background refresh started by correlation_recent()
+
+
+def correlation_recent(sid):
+    """(map, sid it belongs to) without waiting for a rebuild: for AI pipeline monitoring, whose numbers do not need
+    the very newest alert. Each new alert or review run makes the cached map stale, and a rebuild takes 10-120 s while
+    the correlation worker and ingest thread also run, so the page used to hang. Returns the cached map for sid, else
+    the newest cached map of an earlier review run, and starts one background rebuild for sid. Builds in the
+    foreground only when nothing is cached (first request after a restart)."""
+    rs = resolve_sid(sid)
+    hit = _CORR.get(rs)
+    used = rs
+    if not hit:
+        older = [k for k in list(_CORR) if not RANGE_RE.match(k or "") and k < rs]
+        if older:
+            used = max(older)
+            hit = _CORR.get(used)
+    if not hit:
+        return correlation(sid), rs
+    if _CORR_BG.acquire(blocking=False):
+        def _refresh():
+            try:
+                correlation(rs)
+            except Exception as e:  # noqa: BLE001
+                print(f"correlation refresh {rs}: {type(e).__name__}: {e}", file=sys.stderr)
+            finally:
+                _CORR_BG.release()
+        threading.Thread(target=_refresh, daemon=True, name="corr-refresh").start()
+    return hit[1], used
 
 
 def _correlation_build(sid, res, alerts, open_iss, ck):
@@ -1509,6 +1563,13 @@ class H(BaseHTTPRequestHandler):
                 res = corr_llm.set_chat_vr(bool(body.get("enabled")), user)
                 print(f"llm chat-vr: {user} set enabled={res['enabled']}", file=sys.stderr)
                 return self._json({"ok": True, "chat_vr": res})
+            if u.path == "/api/llm/reuse":  # verdict reuse (recycle) window in hours, 0 = never
+                try:
+                    res = corr_llm.set_reuse(body.get("hours"), user)
+                except ValueError as e:
+                    return self._json({"error": str(e)}, 400)
+                print(f"llm reuse: {user} set hours={res['hours']}", file=sys.stderr)
+                return self._json({"ok": True, "reuse": res})
             if u.path == "/api/llm/chat-es":  # may the Ask AI chat search Elasticsearch
                 res = corr_llm.set_chat_es(bool(body.get("enabled")), user)
                 print(f"llm chat-es: {user} set enabled={res['enabled']}", file=sys.stderr)
@@ -1543,6 +1604,14 @@ class H(BaseHTTPRequestHandler):
                 res = corr_llm.set_lookup_plan(bool(body.get("enabled")), user)
                 print(f"llm lookupplan: {user} set enabled={res['enabled']}", file=sys.stderr)
                 return self._json({"ok": True, "lookup_plan": res})
+            if u.path == "/api/eppolicy":  # admin only (ADMIN_POST): endpoint policy groups, their switches and members
+                import eppolicy
+                try:
+                    res = eppolicy.edit(user, body, validate=cfg_validate)
+                except (TypeError, ValueError) as e:
+                    return self._json({"error": str(e)[:200]}, 400)
+                print(f"eppolicy: {user} {body.get('action')} group {res.get('id')}" + (f" ({res['moved']} devices)" if "moved" in res else ""), file=sys.stderr)
+                return self._json({"ok": True, **res})
             if u.path == "/api/llm/velociraptor":  # Velociraptor host look-ups before the event review: on/off, hosts per event
                 try:
                     res = corr_llm.set_velociraptor(bool(body.get("enabled")), body.get("max", corr_llm.VR_MAX_DEFAULT), user)
@@ -1743,11 +1812,23 @@ class H(BaseHTTPRequestHandler):
             if u.path == "/api/kb/host":  # host/device/domain notes (AI-written knowledge; people may add or delete)
                 act = body.get("action")
                 if act == "add":
+                    if role != "admin" and (str(body.get("subject") or "").strip().startswith("sig:") or kb.note_subject(body.get("id")).startswith("sig:")):
+                        return self._json({"error": "only an admin can write a note on a signature itself: it marks the signature benign on every device"}, 403)
+                    if role != "admin" and (admin_flag(body.get("flag")) or admin_flag(kb.note_flag(body.get("id")))):
+                        return self._json({"error": "only an admin can flag a note (label, honeypot, crown jewel, game port, endpoint findings rule): flags are settings"}, 403)
+                    if role != "admin" and str(body.get("subject") or kb.note_subject(body.get("id"))).strip().startswith("dom:") and (body.get("benign_beacon") or body.get("benign_dns")):
+                        return self._json({"error": "only an admin can clear a domain for every device; add the note on the device instead"}, 403)
                     nid = kb.add_host_note({"subject": body.get("subject")}, body.get("text"), body.get("category"), author="user:" + user,
-                                           via="dashboard", note_id=body.get("id"))
+                                           via="dashboard", note_id=body.get("id"),
+                                           benign_sig=body.get("benign_sig") if "benign_sig" in body else None,
+                                           benign_beacon=body.get("benign_beacon") if "benign_beacon" in body else None,
+                                           benign_dns=body.get("benign_dns") if "benign_dns" in body else None,
+                                           flag=body.get("flag") if "flag" in body else None)  # a person's note is pinned; benign_sig mutes that IDS signature on this subject
                     print(f"kb: {user} {'updated' if body.get('id') else 'added'} host note {nid} on {str(body.get('subject'))[:60]}", file=sys.stderr)
                     return self._json({"ok": True, "id": nid})
                 if act == "delete":
+                    if role != "admin" and (kb.note_subject(body.get("id")).startswith("sig:") or admin_flag(kb.note_flag(body.get("id"))) or kb.note_domain_wide(body.get("id"))):
+                        return self._json({"error": "only an admin can delete a network-wide note (a signature, a domain cleared for every device, or a flagged settings note)"}, 403)
                     n = kb.delete_host_note(body.get("id"))
                     print(f"kb: {user} deleted host note {body.get('id')!r}", file=sys.stderr)
                     return self._json({"ok": bool(n)})
@@ -1757,7 +1838,32 @@ class H(BaseHTTPRequestHandler):
                     n = kb.review_host_note(body.get("id"), act, user)
                     print(f"kb: {user} {act} host note {body.get('id')!r}", file=sys.stderr)
                     return self._json({"ok": bool(n)})
-                return self._json({"error": "action must be add, delete, approve, reject or clear"}, 400)
+                if act in ("pin", "unpin", "dismiss"):  # Pinned notes: accept (pin) an AI proposal or any note, unpin, or turn down a proposal
+                    if role not in ("admin", "defender"):
+                        return self._json({"error": "only a network defender or admin can pin notes"}, 403)
+                    if role != "admin" and (kb.note_subject(body.get("id")).startswith("sig:") or admin_flag(kb.note_flag(body.get("id"))) or kb.note_domain_wide(body.get("id"))):
+                        return self._json({"error": "only an admin can pin or unpin a network-wide note (a signature, a domain cleared for every device, or a flagged settings note)"}, 403)
+                    try:
+                        n = kb.dismiss_suggestion(body.get("id"), user) if act == "dismiss" else kb.pin_host_note(body.get("id"), user, act == "pin")
+                    except (TypeError, ValueError):
+                        return self._json({"error": "bad note id"}, 400)
+                    print(f"kb: {user} {act} host note {body.get('id')!r}", file=sys.stderr)
+                    return self._json({"ok": bool(n)})
+                return self._json({"error": "action must be add, delete, approve, reject, clear, pin, unpin or dismiss"}, 400)
+            if u.path == "/api/kb/suggest":  # 📝 popover: the event reviewer drafts a benign / expected / suspicious note (never saved here)
+                if role not in ("admin", "defender"):
+                    return self._json({"error": "only a network defender or admin can ask the AI for a draft"}, 403)
+                try:
+                    import notesuggest
+                    r = (notesuggest.suggest_event(str(body["eid"])[:600], body.get("verdict"), user) if body.get("eid")
+                         else notesuggest.suggest(str(body.get("subject") or "")[:400], body.get("verdict"), user))
+                except ValueError as e:
+                    return self._json({"error": str(e)}, 400)
+                except Exception as e:  # noqa: BLE001 - model down / misconfigured: say so in the popover
+                    print(f"note suggest failed: {type(e).__name__}: {e}", file=sys.stderr)
+                    return self._json({"error": f"the event reviewer could not draft a note: {str(e)[:200]}"}, 502)
+                print(f"kb: {user} asked for a {body.get('verdict')} draft on {str(body.get('eid') or body.get('subject'))[:80]} ({r['events']} events, {r['notes']} notes)", file=sys.stderr)
+                return self._json(r)
             if u.path == "/api/research/request":  # Send to research: research one event now (research.py) if it was not researched yet
                 eid, act = str(body.get("eid") or "")[:300], body.get("action")
                 if not eid or act not in ("status", "send"):
@@ -1855,7 +1961,14 @@ class H(BaseHTTPRequestHandler):
                     if en and en.get("verdict"):
                         autoclose.person_marked(en["eid"], en["verdict"], user, autoclose_inputs)
                     return self._json({"ok": bool(n), "notes": notes_for() if eid else []})
-                return self._json({"error": "action must be add, edit, delete, approve or reject"}, 400)
+                if act in ("pin", "unpin"):  # Pinned notes: keep a person's event note for good (clears its expiry) or let it go
+                    try:
+                        n = kb.pin_event_note(body.get("id"), user, act == "pin")
+                    except (TypeError, ValueError):
+                        return self._json({"error": "bad note id"}, 400)
+                    print(f"kb: {user} ({role}) {act} event note {body.get('id')!r}", file=sys.stderr)
+                    return self._json({"ok": bool(n), "notes": notes_for() if eid else []})
+                return self._json({"error": "action must be add, edit, delete, approve, reject, pin or unpin"}, 400)
             if u.path == "/api/alerts/read":
                 if role == "user":  # private read marker: a user must not clear the shared 🔔 for everyone else
                     ids = watch_ids(user, role)
@@ -2022,15 +2135,23 @@ class H(BaseHTTPRequestHandler):
                     lim = max(0, min(int((q.get("limit") or ["2000"])[0]), 5000))  # 0 = counts only; never negative (a slice from the end)
                 except ValueError:
                     return self._json({"error": "limit must be a whole number (0-5000)"}, 400)
+                try:  # the header time range (epoch s); no until = up to now
+                    since = float(q["since"][0]) if q.get("since") and q["since"][0] else None
+                    until = float(q["until"][0]) if q.get("until") and q["until"][0] else None
+                    if any(v is not None and not (0 <= v <= 4e9) for v in (since, until)):  # also rejects nan / inf
+                        raise ValueError
+                except ValueError:
+                    return self._json({"error": "since / until must be epoch seconds"}, 400)
+                wkey = (int(since // 60) if since is not None else None, int(until // 60) if until is not None else None)
                 plain = lim == 0 and not (q.get("type") or q.get("sev") or q.get("q"))
-                if plain and _OPEN_COUNT["val"] is not None and time.time() - _OPEN_COUNT["at"] < OPEN_COUNT_TTL:
+                if plain and _OPEN_COUNT["val"] is not None and _OPEN_COUNT.get("key") == wkey and time.time() - _OPEN_COUNT["at"] < OPEN_COUNT_TTL:
                     return self._json(_OPEN_COUNT["val"])  # the menu badge on every page: ~1 s of merging otherwise
                 gen = _OPEN_COUNT["gen"]
                 res = eventstore.open_events(types=set(q.get("type") or []) or None, sev=(q.get("sev") or [""])[0].lower() or None,
-                                             q=(q.get("q") or [""])[0] or None, limit=lim, merge=True,
+                                             q=(q.get("q") or [""])[0] or None, limit=lim, merge=True, since=since, until=until,
                                              exclude={"vuln", "alert"})  # Fix-list items live on the Fix list page (#/issues), watcher alerts on Alerts (#/alerts)
                 if plain and gen == _OPEN_COUNT["gen"]:  # not if a check-off landed while counting
-                    _OPEN_COUNT.update(val=res, at=time.time())
+                    _OPEN_COUNT.update(val=res, at=time.time(), key=wkey)
                 return self._json(res)
             if path == "/api/events/times":  # Posture: when each event of the loaded range happened (Elasticsearch record times)
                 import eventstore
@@ -2084,7 +2205,7 @@ class H(BaseHTTPRequestHandler):
                     return self._json({"error": "only an admin can auto-tune"}, 403)
                 import tuning
                 return self._json(tuning.recommend())
-            if path == "/api/config/cfg":  # Settings page: policy / host_policy / known_benign / site as editable tables
+            if path == "/api/config/cfg":  # Settings page: policy / host_policy / site as editable tables
                 if role not in ("admin", "defender"):
                     return self._json({"error": "only an admin or defender can read the settings"}, 403)
                 doc = (q.get("doc") or ["policy"])[0]
@@ -2144,7 +2265,7 @@ class H(BaseHTTPRequestHandler):
                     s = snapshots()
                     sid = s[-1]["id"] if s else ""
                 pol = with_cleared(load_json(os.path.join(ROOT, "policy.json"), {}))
-                kbn = load_json(os.path.join(ROOT, "known_benign.json"), {})
+                kbn = {}  # benign signatures / domains, IP labels and crown jewels come from pinned notes (risk.py reads them)
                 if path == "/api/lateral" and (q.get("p") or [""])[0]:  # time picker: one or more periods, straight from Elasticsearch
                     try:
                         per = [x.split("~") for x in (q.get("p") or [""])[0].split(",")]
@@ -2196,7 +2317,7 @@ class H(BaseHTTPRequestHandler):
                 return self._json(reviewlog.view(hrs))
             if path == "/api/aireview/review-queue":  # links awaiting review (admin / network defender)
                 s_ = snapshots()
-                return self._json(corr_llm.pending_list(correlation(s_[-1]["id"]) if s_ else {}))
+                return self._json(corr_llm.pending_list(correlation_recent(s_[-1]["id"])[0] if s_ else {}))
             if path in ("/api/aireview/queue", "/api/aireview/research-queue"):  # events waiting for a person (admin)
                 if not admin:
                     return self._json({"error": "admin only"}, 403)
@@ -2210,6 +2331,27 @@ class H(BaseHTTPRequestHandler):
                 except ValueError:
                     dys, stp, tzm = 7, 30, 0
                 return self._json(gpustat.series(dys, stp, tzm))
+            if path == "/api/eppolicy/baseline":  # a group's baseline (its device class's alarms + thresholds): admins and defenders read
+                import eppolicy
+                try:
+                    return self._json({**eppolicy.baseline(int((q.get("id") or ["-1"])[0])), "can_edit": role == "admin"})
+                except ValueError as e:
+                    return self._json({"error": str(e)[:200]}, 400)
+            if path == "/api/eppolicy/tune":  # suggested thresholds for one group's devices: admin only (like /api/config/tune)
+                if not admin:
+                    return self._json({"error": "only an admin can auto-tune"}, 403)
+                import eppolicy
+                import tuning
+                try:
+                    g = next((x for x in store.ep_groups() if x["id"] == int((q.get("id") or ["-1"])[0])), None)
+                except ValueError:
+                    g = None
+                if not g or not g.get("cls"):
+                    return self._json({"error": "no such group"}, 400)
+                return self._json(tuning.recommend(only=g["cls"]))
+            if path == "/api/eppolicy":  # Settings > Endpoint policy (eppolicy.py): admins and network defenders read, admins edit
+                import eppolicy
+                return self._json({**eppolicy.view(), "can_edit": role == "admin"})
             if path == "/api/endpoints/velociraptor":  # Endpoints page: which hosts run Velociraptor and whether look-ups work
                 import vrstats
                 return self._json(vrstats.endpoints())
@@ -2245,7 +2387,8 @@ class H(BaseHTTPRequestHandler):
             if path == "/api/aireview":  # ?rows=0: no verdict rows (paged by /verdicts); ?clef=0: no decision-model numbers (/clef)
                 s_ = snapshots()
                 sid = s_[-1]["id"] if s_ else ""
-                base = correlation(sid) or {}
+                base, sid = correlation_recent(sid) if sid else (None, sid)  # never waits on a rebuild (see correlation_recent)
+                base = base or {}
                 ov = {**corr_llm.overview(base.get("events") or {}, corr_llm.apply(base), with_rows=(q.get("rows") or ["1"])[0] != "0",
                                           with_clef=(q.get("clef") or ["1"])[0] != "0"), "snapshot": sid, "admin": admin, "can_limit": role in ("admin", "defender"),
                       "provider_names": {p["provider"]: p["name"] for p in llm_providers.public()}}
@@ -2311,7 +2454,9 @@ class H(BaseHTTPRequestHandler):
                 return self._json({"domains": kb.dns_notes((q.get("q") or [""])[0])})
             if path == "/api/kb/internet":  # Network > Internet notes: every external IP that has notes
                 return self._json({"ips": kb.internet_notes((q.get("q") or [""])[0])})
-            if path == "/api/kb/certs":  # DNS, TLS and IPs: every TLS certificate (art:cert:<sha256>) that has notes
+            if path == "/api/kb/ports":  # Network artifacts: every port (port:<n>/<proto>) that has notes
+                return self._json({"ports": kb.port_notes((q.get("q") or [""])[0])})
+            if path == "/api/kb/certs":  # Network artifacts: every TLS certificate (art:cert:<sha256>) that has notes
                 return self._json({"certs": kb.cert_notes((q.get("q") or [""])[0])})
             if path == "/api/research/running":  # header microscope: is an event being researched right now
                 try:
@@ -2353,6 +2498,9 @@ class H(BaseHTTPRequestHandler):
                 return self._json({"eid": "", "label": "", "artifacts": []})
             if path == "/api/kb/signatures":  # Security > Event notes: people's notes grouped by the signature they apply to
                 return self._json({"signatures": kb.signature_notes(), "types": kb.SIG_TYPES, "verdicts": list(kb.VERDICTS), "scope_verdicts": list(kb.SCOPE_VERDICTS)})
+            if path == "/api/kb/pinned":  # Security > Pinned notes: every pinned note (hosts, domains, executables / artifacts, signatures, events) + AI proposals
+                return self._json({**kb.pinned_view(), "benign_rules": kb.benign_rules(), "flags": kb.FLAG_TEXT, "flag_kinds": kb.FLAGS,
+                                   "kinds": ["host", "domain", "executable", "artifact", "signature", "rule", "event"]})
             if path == "/api/kb/all":  # every host note + event note (API; the Notes page was removed)
                 return self._json({"host_notes": kb.host_notes(), "event_notes": kb.all_event_notes()})
             if path == "/api/mitre":

@@ -84,6 +84,8 @@ Home-network security monitoring for the home network. Syn runs on its own: a sm
 
 Using the dashboard? See the **[user guide](docs/USER_GUIDE.md)** and the **[glossary](docs/GLOSSARY.md)** of Syn's terms. Investigating something? See the **[investigation playbooks](docs/PLAYBOOKS.md)** (troubleshooting, DNS tunnelling, lateral movement, insider threat and more).
 
+Recommended Security Onion detection settings: **[docs/SECURITY_ONION.md](docs/SECURITY_ONION.md)**.
+
 Want to run this on your own network? Follow **[docs/SETUP.md](docs/SETUP.md)**: clone it anywhere (e.g. `~/netmon`), run `./setup.sh`, describe your network on the dashboard's Settings page (stored in SQLite, never in git), add a read-only Elasticsearch key, start the dashboard and the two host services (`netmon-broker`, `netmon-scheduler`), then add an AI provider and pick models on the AI pipeline pages. Everything specific to your network stays in git-ignored local files.
 
 ## Architecture

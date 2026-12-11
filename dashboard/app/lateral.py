@@ -50,6 +50,22 @@ def _resolver(raw):
     return resolve
 
 
+def later(a, b):
+    """The later of two ISO timestamps ("" / None when neither is set); "Last seen" of edges and merged flows."""
+    from datetime import datetime, timezone
+
+    def ts(v):
+        try:
+            d = datetime.fromisoformat(str(v).replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        return (d if d.tzinfo else d.replace(tzinfo=timezone.utc)).timestamp()
+    ta, tb = ts(a) if a else None, ts(b) if b else None
+    if ta is None:
+        return b or a or ""
+    return b if tb is not None and tb > ta else a
+
+
 def admin_sessions(raw, policy):
     """Admin sessions with a risk level and reason; used by build() and by risk.compute()."""
     pol = policy or {}
@@ -101,7 +117,13 @@ def build(raw, analysis, policy, risk_result, known_benign=None):
     disc = set(pol.get("discovery_ports") or [])
     allow = pol.get("allow") or []
     devices = raw.get("devices") or {}
-    names = (known_benign or {}).get("names") or {}
+    names = (known_benign or {}).get("_labels")
+    if names is None:  # IP labels: pinned role notes on an IP (replaced Known benign > names)
+        try:
+            import benignsig
+            names = benignsig.labels()
+        except Exception:  # noqa: BLE001 - names are decoration
+            names = {}
     inv = raw.get("inventory_ips") or {}
     flows = (raw.get("internal") or {}).get("flows") or []
     cleared = seg_cleared(pol)
@@ -151,6 +173,7 @@ def build(raw, analysis, policy, risk_result, known_benign=None):
         e["conns"] += f["conns"]
         e["answered"] += f["answered"]
         e["bytes"] += f["bytes"] or 0
+        e["last"] = later(e.get("last"), f.get("last"))
         e["ports"].append({"port": f["port"], "proto": f["proto"], "service": f.get("service") or "",
                            "conns": f["conns"], "answered": f["answered"], "bytes": f["bytes"],
                            "level": lvl, "why": why})
@@ -176,6 +199,7 @@ def build(raw, analysis, policy, risk_result, known_benign=None):
             e["level"] = a["level"]
         e["auth_fail"] = e.get("auth_fail", 0) + a["auth_fail"]
         e["auth_ok"] = e.get("auth_ok", 0) + a["auth_ok"]
+        e["last"] = later(e.get("last"), a.get("last"))
 
     nodes = {}
     for e in edges.values():
@@ -220,6 +244,7 @@ def merge_periods(datas):
             else:
                 for c in ("conns", "answered", "bytes"):
                     m[c] = (m[c] or 0) + (f[c] or 0)
+                m["last"] = later(m.get("last"), f.get("last"))
         for v in d.get("violations") or []:
             k = (v["src"], v["dst"], v["port"], v["proto"])
             m = viol.get(k)

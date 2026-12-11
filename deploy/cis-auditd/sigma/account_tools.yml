@@ -1,0 +1,25 @@
+title: "Syn auditd - usermod, setfacl, chacl or chcon used"
+id: 70779129-333e-5046-af4d-a5e8b80f6e5b
+status: experimental
+description: "A logged-in user ran usermod or changed ACLs / SELinux contexts. Keyed on the CIS audit rule key 'usermod, perm_chng' (cis-auditd.sh)."
+references:
+    - https://www.cisecurity.org/benchmark/ubuntu_linux
+author: Syn (Hermes)
+date: 2026-12-10
+tags:
+    - attack.persistence
+    - attack.t1098
+logsource:
+    product: linux
+    service: auditd
+detection:
+    selection:
+        event.dataset: 'auditd_manager.auditd'
+        auditd.message_type: 'syscall'
+        tags:
+            - 'usermod'
+            - 'perm_chng'
+    condition: selection
+falsePositives:
+    - Administrator activity
+level: medium

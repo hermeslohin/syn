@@ -62,11 +62,11 @@ class FirecrawlCalls(unittest.TestCase):
     CFG = {"provider": "firecrawl", "api_key": "", "url": OWN, "ca_pem": ""}
 
     def test_search_hits_configured_instance_without_auth(self):
-        """search posts to <url>/v1/search, with no Authorization header when there is no key.
+        """search posts to <url>/v2/search, with no Authorization header when there is no key.
         REQ: WEB-05"""
         with mock.patch.object(webtools, "_post", return_value={"data": [{"url": "https://a.example", "title": "A", "description": "d"}]}) as p:
             r = webtools.search("q", 3, cfg=self.CFG)
-        self.assertEqual(p.call_args.args[0], OWN + "/v1/search")
+        self.assertEqual(p.call_args.args[0], OWN + "/v2/search")
         self.assertEqual(p.call_args.args[2], {})
         self.assertEqual(r[0]["url"], "https://a.example")
 
@@ -85,8 +85,26 @@ class FirecrawlCalls(unittest.TestCase):
                 mock.patch.object(webtools, "_post", return_value={"data": {"markdown": "hello", "metadata": {"title": "T"}}}) as p:
             r = webtools.fetch("https://public.example/", cfg={**self.CFG, "api_key": FAKE_KEY})
         self.assertEqual((r["text"], r["title"]), ("hello", "T"))
-        self.assertEqual(p.call_args.args[0], OWN + "/v1/scrape")
+        self.assertEqual(p.call_args.args[0], OWN + "/v2/scrape")
         self.assertEqual(p.call_args.args[2], {"Authorization": f"Bearer {FAKE_KEY}"})
+
+    def test_falls_back_to_v1_on_404_only(self):
+        """an older Firecrawl without /v2 (404) is retried on /v1; any other error is raised as-is.
+        REQ: WEB-05"""
+        import urllib.error
+
+        def post(url, *a, **k):
+            if "/v2/" in url:
+                raise urllib.error.HTTPError(url, 404, "nf", {}, None)
+            return {"data": [{"url": "https://b.example", "title": "B"}]}
+        with mock.patch.object(webtools, "_post", side_effect=post) as p:
+            r = webtools.search("q", 3, cfg=self.CFG)
+        self.assertEqual([c.args[0] for c in p.call_args_list], [OWN + "/v2/search", OWN + "/v1/search"])
+        self.assertEqual(r[0]["url"], "https://b.example")
+        with mock.patch.object(webtools, "_post", side_effect=urllib.error.HTTPError(OWN, 500, "x", {}, None)) as p:
+            with self.assertRaises(urllib.error.HTTPError):
+                webtools.search("q", 3, cfg=self.CFG)
+        self.assertEqual(p.call_count, 1)
 
 
 if __name__ == "__main__":

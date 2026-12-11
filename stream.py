@@ -41,7 +41,8 @@ CHECKS = (("suricata", "ids"), ("syslog", "syslog"), ("host", "host_alerts"))
 
 
 class Ctx:
-    """Names, benign signatures and the per-class alarm policy, re-read every 10 minutes."""
+    """Names (inventory + IP labels from pinned notes), benign signatures (pinned notes) and the per-class alarm policy,
+    re-read every 10 minutes."""
     def __init__(self):
         self.at = 0
 
@@ -49,11 +50,20 @@ class Ctx:
         if time.time() - self.at < 600:
             return
         self.at = time.time()
-        self.benign = store.jload(os.path.join(NM, "known_benign.json")) or {}
+        try:
+            import benignsig
+            self.brules = benignsig.rules(ttl=0)
+        except Exception as e:  # noqa: BLE001 - no notes store: nothing is muted
+            print(f"(benign signature notes: {e})", file=sys.stderr)
+            self.brules = []
         self.registry = store.registry_load()
         inv, _ = inventory()
         self.names = {v["ip"]: v["name"] for v in inv.values()}
-        self.names.update(self.benign.get("names", {}))
+        try:
+            import benignsig
+            self.names.update(benignsig.labels())  # IP labels: pinned role notes on an IP (replaced Known benign > names)
+        except Exception as e:  # noqa: BLE001 - names are decoration
+            print(f"(ip labels: {e})", file=sys.stderr)
         try:
             self.pol = store.cfg_load("policy") or {}
         except Exception:  # noqa: BLE001 - no policy = every alarm on
@@ -62,8 +72,10 @@ class Ctx:
     def nm(self, ip):
         return f"{self.names.get(ip, ip)} ({ip})" if self.names.get(ip) else ip
 
-    def benign_sig(self, sig):
-        return any(k.lower() in sig.lower() for k in self.benign.get("signatures", {}))
+    def benign_sig(self, sig, srcs=()):
+        """Every source of this signature is covered by a pinned benign note (benignsig)."""
+        import benignsig
+        return benignsig.all_benign(sig, srcs, self.brules)
 
     def alarm_on(self, kind, ip=None, mac=None):
         import classdefs

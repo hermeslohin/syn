@@ -782,3 +782,20 @@ class VariantReviewTest(_Fresh):
         self.assertEqual(rows[0]["variants"], {BEACON_1: "s1", BEACON_2: "s2"})
         _base, _focus, todo, _sids = corr_llm.review_base(lambda sid: None, None, rows=rows)
         self.assertEqual(todo, {BEACON_2})
+
+
+class TimeWindowTest(_Fresh):
+    def test_since_until_keep_only_events_that_happened_in_the_window(self):
+        """since / until (the header time range) keep only conditions with a firing inside the window: record times
+        when known, else the firing's own window; an event with no firing rows falls back to first..last seen.
+        REQ: OE-22
+        """
+        eventstore.upsert({IDS: ev("ids", "old", t0=1000, t1=2000)}, "s1", "2026-01-01T00:00:00Z")
+        eventstore.upsert({BEACON_1: ev("finding", "new", t0=5000, t1=6000)}, "s2", "2026-01-02T00:00:00Z")
+        self.assertEqual(set(open_ids()), {IDS, BEACON_1})
+        self.assertEqual(open_ids(since=4000), [BEACON_1])
+        self.assertEqual(open_ids(since=1500, until=2500), [IDS])
+        self.assertEqual(open_ids(since=3000, until=4000), [])
+        self.assertEqual(eventstore.open_events(limit=0, since=4000)["total"], 1)
+        eventstore._c().execute("DELETE FROM event_fires")  # no firing history: first..last seen decides
+        self.assertEqual(open_ids(since=eventstore._ts_iso("2026-01-01T12:00:00Z")), [BEACON_1])

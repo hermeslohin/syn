@@ -537,6 +537,7 @@ html,body,.rel-pop,.rel-pop *{-webkit-text-size-adjust:100%;text-size-adjust:100
 .chat-opts label{display:inline-flex;gap:6px;align-items:center;cursor:pointer;white-space:nowrap}
 .askdlg .chat-opts{padding:6px 0}
 .chat-opts .vr-ico{height:1.5em;width:auto;vertical-align:middle}
+.chat-opts .opt-ico{height:1.25em;width:auto;vertical-align:middle}
 .chatopt-slot:not(:empty){border-bottom:1px solid var(--border)}
 
 .kb-hrev{font-size:11px;padding:1px 6px;margin-left:4px}
@@ -621,7 +622,7 @@ a.oe-rel .rel-why{display:block;margin-top:2px}
 .oe-det ul{margin:4px 0;padding-left:18px}
 .oe-linked{margin-top:8px;border-top:1px solid var(--border);padding-top:6px}
 .oe-fire{border:1px solid var(--border);border-radius:8px;padding:8px 10px;margin:8px 0;background:var(--panel2)}
-.oe-fire-h{display:flex;gap:10px;align-items:baseline;flex-wrap:wrap}.oe-fire-w{margin:3px 0 6px;overflow-wrap:anywhere}
+.oe-fire-h{display:flex;gap:10px;align-items:baseline;flex-wrap:wrap}.oe-recycled{margin:2px 0 6px;padding:4px 8px;border-left:3px solid var(--gold);background:rgba(217,182,93,.08);border-radius:4px}.oe-recycled .recyc{margin:0 6px 0 0}.oe-fire-w{margin:3px 0 6px;overflow-wrap:anywhere}
 .oe-sub{margin:4px 0 0}.oe-sub>summary{font-weight:600;color:var(--fg)}.oe-sub .oe-rel{border-bottom:none;padding:4px 4px 4px 14px}
 .oe-var{font-size:11px;padding:0 7px;border-radius:9px;border:1px solid var(--accent);color:var(--accent);white-space:nowrap}
 
@@ -937,3 +938,42 @@ nav a[data-r="training"],.ic-brick{--i:url("data:image/svg+xml,%3Csvg xmlns='htt
 
 /* ES query review: a magnifier (Elasticsearch searches) with a check (your verdict) */
 nav a[data-r="esqreview"],.ic-esqcheck{--i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='10.5' cy='10.5' r='6.8'/%3E%3Cpath d='M15.4 15.4L21 21'/%3E%3Cpath d='M7.4 10.7l2.2 2.2 4-4.4'/%3E%3C/svg%3E")}
+/* golden recycle logo: a verdict recycled from an earlier AI pipeline run (verdict reuse) */
+.recyc{display:inline-block;width:17px;height:17px;margin:0 3px;vertical-align:-3px;flex:none;background:linear-gradient(160deg,var(--gold2),var(--gold) 55%,#b8913a);filter:drop-shadow(0 0 3px rgba(217,182,93,.45));-webkit-mask:var(--i) center/contain no-repeat;mask:var(--i) center/contain no-repeat;cursor:help;--i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M7 19H4.8a1.8 1.8 0 0 1-1.6-2.7L5.7 12'/%3E%3Cpath d='M11 19h8.2a1.8 1.8 0 0 0 1.6-2.7l-1.2-2.1'/%3E%3Cpath d='m14 16-3 3 3 3'/%3E%3Cpath d='M8.3 13.7 5.7 12 4 14.6'/%3E%3Cpath d='m9.3 5.6 1.1-1.9a1.8 1.8 0 0 1 3.1 0l4 7'/%3E%3Cpath d='m13.4 10.3 4.2.7.7-4.2'/%3E%3C/svg%3E")}
+.oe-fire-h .recyc,.oe-vchip .recyc{width:19px;height:19px;vertical-align:-4px}
+/* Endpoint policy (eppolicy.js) and its line on events (openevents.js policyBlock) */
+.ep-head{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px}
+.ep-sws{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;margin:8px 0}
+.ep-sw{display:inline-flex;gap:5px;align-items:center;cursor:pointer}
+.ep-name,.ep-descr,.ep-nname,.ep-ndescr{margin:4px 8px 4px 0;min-width:220px}.ep-descr,.ep-ndescr{min-width:320px;max-width:100%}
+.ep-warn{border-left:3px solid var(--warn);background:rgba(230,170,60,.1);padding:6px 10px;margin:6px 0;border-radius:4px;font-size:13px}
+.ep-warn details summary{cursor:pointer;color:var(--muted)}
+.ep-mem>summary{cursor:pointer;margin-top:6px}.ep-tools{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:6px 0}
+.ep-tbl{max-height:460px;overflow:auto}.ep-tbl td{vertical-align:top}
+.ep-why{margin:6px 0 0 4px;padding:4px 8px;border-left:2px solid var(--border, #444)}.ep-why .ep-warn{margin:3px 0}
+.ep-ico{width:14px;height:14px;vertical-align:-2px}
+.ep-title{display:flex;align-items:center;gap:10px}.ep-logo{width:40px;height:40px;filter:drop-shadow(0 0 6px rgba(212,175,90,.35))}
+nav a[data-r="eppolicy"]::before{background:url("/ep-policy.svg") center/contain no-repeat;-webkit-mask:none;mask:none;width:17px;height:17px}
+.ep-find{margin:10px 0}.ep-find .ep-gq{min-width:320px;max-width:100%;font-size:16px}
+.ep-rules{margin:8px 0;padding:6px 10px;border:1px dashed var(--border,#444);border-radius:6px}.ep-rl{margin:4px 0 4px 1.2em;padding:0}.ep-rl li{margin:2px 0}.ep-rp{min-width:240px}
+.ep-rl{display:flex;flex-wrap:wrap;gap:6px;list-style:none;margin:6px 0;padding:0}
+.ep-rule{display:inline-flex;align-items:center;gap:5px;border:1px solid var(--border,#444);border-radius:14px;padding:2px 4px 2px 8px;margin:0}
+.ep-rkind{font-size:10px;text-transform:uppercase;letter-spacing:.05em;color:var(--gold,#d4af5a)}
+.ep-rdel{border:0;background:none;color:var(--muted,#999);cursor:pointer;font-size:12px;padding:0 4px}.ep-rdel:hover{color:var(--bad)}
+.ep-modal{max-width:760px}.ep-alarms{columns:2 240px;column-gap:18px}.ep-agrp{break-inside:avoid}.ep-al{display:block;font-size:13px}
+.ep-sec{margin:10px 0;padding-top:6px;border-top:1px solid var(--border,#444)}.ep-sec .cfg-tbl{margin-top:4px}
+.ep-rec{display:flex;gap:10px;align-items:flex-start;padding:10px;margin:6px 0;border:1px solid var(--border);border-radius:8px;opacity:.8}.ep-rec.on{border-color:#6cc287;opacity:1;cursor:pointer}.ep-rec input{pointer-events:none;width:18px;height:18px;flex:none}
+.ep-tabs .chip.on{background:var(--gold,#d4af5a);color:#1b1608;font-weight:700}
+.ep-pname{min-width:260px;margin:4px 8px 4px 0}.ep-pdescr{min-width:420px;max-width:100%;margin:4px 0}
+nav a[data-r="devgroups"]::before{background:url("/dev-groups.svg") center/contain no-repeat;-webkit-mask:none;mask:none;width:17px;height:17px}
+/* "?" help bubbles on Endpoint policy / Device groups (ephelp.js): what generates the event and how it reaches Syn */
+.ep-hq{display:inline-flex;align-items:center;justify-content:center;width:1.25em;height:1.25em;margin-left:4px;border-radius:50%;border:1px solid #9c7a2e;color:#d4af5a;font-size:11px;font-weight:700;line-height:1;cursor:help;vertical-align:middle;flex:none;user-select:none}
+.ep-hq:hover,.ep-hq:focus,.ep-hq[aria-expanded="true"]{background:#d4af5a;color:#16161a;outline:none}
+.ep-qpop{z-index:10000;max-width:440px}
+.ep-alw{display:flex;align-items:center;gap:2px}.ep-alw .ep-al{display:inline-block}
+th .ep-hq{text-transform:none}
+
+/* Pinned notes: gold thumb tack (pin-tack.svg) - nav item, page title, pinned badges and Pin buttons */
+nav a[data-r="pinned"]::before{background:url("/pin-tack.svg") center/contain no-repeat;-webkit-mask:none;mask:none;width:17px;height:17px}
+.pin-ico{width:1.15em;height:1.15em;vertical-align:-.2em;margin-right:2px;filter:drop-shadow(0 0 2px rgba(217,182,93,.35))}
+.pin-h1{width:26px;height:26px;margin-right:10px;vertical-align:-4px}

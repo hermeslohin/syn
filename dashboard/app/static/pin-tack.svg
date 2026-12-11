@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="5 3 56 56" role="img" aria-label="Pinned">
+  <defs>
+    <linearGradient id="ptg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#f3dc8f"/>
+      <stop offset=".5" stop-color="#d4af5a"/>
+      <stop offset="1" stop-color="#9c7a2e"/>
+    </linearGradient>
+    <linearGradient id="pts" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#9c7a2e"/>
+      <stop offset=".45" stop-color="#f3dc8f"/>
+      <stop offset="1" stop-color="#8a6a24"/>
+    </linearGradient>
+    <linearGradient id="pth" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#fff6d6" stop-opacity="0"/>
+      <stop offset=".4" stop-color="#fff6d6" stop-opacity=".6"/>
+      <stop offset="1" stop-color="#fff6d6" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <!-- thumb tack, tilted: head up-right, needle down-left -->
+  <g transform="rotate(40 32 32)">
+    <!-- needle -->
+    <path fill="url(#pts)" d="M29.9 41 H34.1 L32.6 60 Q32 62 31.4 60 Z"/>
+    <!-- flange (base disc) -->
+    <path fill="url(#ptg)" d="M14 37.5 Q14 32.5 21 32 H43 Q50 32.5 50 37.5 Q50 41.5 43 41.5 H21 Q14 41.5 14 37.5 Z"/>
+    <!-- waisted body -->
+    <path fill="url(#ptg)" d="M23 13 H41 Q37 19 37.5 24 Q38 29 42 32.5 H22 Q26 29 26.5 24 Q27 19 23 13 Z"/>
+    <!-- cap -->
+    <rect x="19" y="4" width="26" height="10" rx="4" fill="url(#ptg)"/>
+    <!-- shine -->
+    <rect x="22" y="5.5" width="20" height="3" rx="1.5" fill="url(#pth)"/>
+    <path fill="url(#pth)" d="M18 34.5 H46 Q46.8 35.6 46 36.2 H18 Q17.2 35.6 18 34.5 Z"/>
+    <!-- seams -->
+    <path d="M23 13.6 H41 M21.5 32.4 H42.5" stroke="#5c4413" stroke-width="1" stroke-opacity=".55" fill="none"/>
+  </g>
+</svg>

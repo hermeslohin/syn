@@ -21,6 +21,74 @@ class WebPrivate(unittest.TestCase):
             self.assertFalse(corr_llm._web_private(q), q)
 
 
+class AutoWeb(unittest.TestCase):
+    AN = {"label": "contacted domains outside its learned allowlist: b-cdn.net, mrfarts.tv",
+          "arts": [["sni", "assets.mrfarts.tv"], ["file", "libc.so"], ["host", "nas.lan"], ["host", "box.local"]],
+          "ips": ["10.20.2.150", "104.26.0.74"]}
+
+    def test_picks_public_unexplained_indicators(self):
+        """public domains (parents before subdomains, never LAN names or file names), then public IPs.
+        REQ: WEB-10"""
+        got = [w["search"] for w in corr_llm._auto_web(self.AN, "")]
+        self.assertEqual(got, ["b-cdn.net what is this domain", "mrfarts.tv what is this domain", "104.26.0.74"])
+
+    def test_skips_indicators_a_note_explains(self):
+        """a note naming a domain also covers its subdomains.
+        REQ: WEB-10"""
+        got = [w["search"] for w in corr_llm._auto_web(self.AN, "<owner_note>mrfarts.tv = kids Alexa skill</owner_note>")]
+        self.assertEqual(got, ["b-cdn.net what is this domain", "104.26.0.74"])
+
+
+class AnchorWebNotes(unittest.TestCase):
+    EV = {"label": "contacted domains outside its learned allowlist: b-cdn.net, mrfarts.tv", "arts": [["sni", "assets.mrfarts.tv"]], "ips": ["104.26.0.74"]}
+    SRC = [{"url": "https://www.mrfarts.tv/about", "title": "Mr Farts"}]
+
+    def _run(self, arts, srcs=None, logw=None):
+        added = []
+        kbm = mock.MagicMock()
+        kbm.external_ips.return_value = ["104.26.0.74"]
+        kbm.dns_names.return_value = ["assets.mrfarts.tv"]
+        kbm.is_external.return_value = True
+        kbm.dns_cleared.return_value = False
+        kbm.tagged_slot.return_value = ("add", None)
+        kbm.add_host_note.side_effect = lambda subj, text, *a, **k: added.append((subj, text))
+        with mock.patch.dict(sys.modules, {"kb": kbm}), mock.patch.object(corr_llm, "HOST_NOTES", True), \
+                mock.patch.object(corr_llm, "clean_artifacts", side_effect=lambda x: x):
+            corr_llm._note_anchor("m", "e1", {"e1": self.EV}, {"artifacts": arts}, self.SRC if srcs is None else srcs, logw)
+        return added
+
+    def test_web_researched_domain_gets_a_note(self):
+        """an IDENTITY note on the parent of a name the event carries is stored, with the web source.
+        REQ: WEB-11"""
+        got = self._run([{"kind": "dns", "value": "mrfarts.tv", "decision": "benign", "relation": "",
+                          "note": "IDENTITY: Mr Farts kids' comedy music brand (YouTube, Alexa skill), served via Cloudflare"}])
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0][0], {"dom": "mrfarts.tv"})
+        self.assertIn("https://www.mrfarts.tv/about", got[0][1])
+        self.assertIn("[reviewer:dns:mrfarts.tv]", got[0][1])
+
+    def test_no_note_without_web_source_or_foreign_value(self):
+        """no cited web source, a value the event does not carry, or an untyped note -> nothing stored.
+        REQ: WEB-11"""
+        good = {"kind": "dns", "value": "mrfarts.tv", "decision": "benign", "relation": "", "note": "IDENTITY: Mr Farts kids comedy music brand"}
+        self.assertEqual(self._run([good], srcs=[]), [])
+        self.assertEqual(self._run([{**good, "value": "evil.example"}]), [])
+        self.assertEqual(self._run([{**good, "note": "it is fine"}]), [])
+        self.assertEqual(self._run([{**good, "kind": "ip", "value": "8.8.8.8"}]), [])
+
+
+    def test_source_must_be_about_that_exact_domain(self):
+        """a page about a look-alike name (mrfarts.com) never becomes a note on mrfarts.tv; a page that names the domain does;
+        a parent domain is allowed when the source names it, a bare suffix never.
+        REQ: WEB-11"""
+        art = {"kind": "dns", "value": "mrfarts.tv", "decision": "suspicious", "relation": "", "note": "IDENTITY: parked domain for sale"}
+        godaddy = [{"url": "https://www.godaddy.com/whois", "title": "mrfarts.com is for sale"}]
+        self.assertEqual(self._run([art], srcs=godaddy), [])
+        lw = mock.Mock(rows=[("https://hypestat.com/x", "Mr Farts", "mrfarts.tv - kids comedy music brand")], pages={})
+        self.assertEqual(len(self._run([{**art, "note": "IDENTITY: kids comedy music brand"}], srcs=[{"url": "https://hypestat.com/x", "title": ""}], logw=lw)), 1)
+        self.assertEqual(self._run([{**art, "value": "tv"}]), [])
+
+
 class WebLookup(unittest.TestCase):
     def test_search_logs_and_only_returned_urls_are_cited(self):
         """REQ: WEB-08"""

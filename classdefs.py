@@ -95,7 +95,6 @@ ALARMS = [
     ("host-login-src", "Login from unexpected source", "Endpoint"),
     ("host-login-new", "First-seen login", "Endpoint"),
     ("host-authfail", "Authentication failures", "Endpoint"),
-    ("host-acct", "Account change", "Endpoint"),
     ("host-sudo-err", "sudo refused", "Endpoint"),
     ("host-sudo-susp", "Suspicious sudo", "Endpoint"),
     ("host-proc", "Suspicious process", "Endpoint"),

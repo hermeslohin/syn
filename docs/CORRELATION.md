@@ -134,7 +134,7 @@ immediately and are handed to the event reviewer as "known artifacts" of each ev
 
 ## Profiles: accounts and frequent IPs
 
-Every correlation pass also records, without any model: the accounts seen in endpoint logins, auth failures, sudo, account changes, admin sessions and suspicious processes (**Network → Users**, `accounts.py`), and how often each IP appears in correlated events, as source or destination, with the accounts, processes and DNS names named in those events. From that it keeps host notes (category *behavior*, tagged `[profile:ip]` / `[profile:users]`, author `netmon`) up to date for the newest report: "frequent" is 5+ events for an internal IP and 3+ for an external one, top 25. The event reviewer reads these as `ai_note`s. Each artifact stays with the IP it belongs to: processes, files and accounts count only for the event's single source host (a host finding's source is the host it was read on; any other IP in it, e.g. "from 10.0.0.5", is a peer), DNS names for the single source or single destination, and an event naming several hosts on one side adds no artifacts to any of them. They are counts, not verdicts; delete a note on the host pages and it is rewritten next pass if still true.
+Every correlation pass also records, without any model: the accounts seen in endpoint logins, auth failures, sudo, admin sessions and suspicious processes (**Network → Users**, `accounts.py`), and how often each IP appears in correlated events, as source or destination, with the accounts, processes and DNS names named in those events. From that it keeps host notes (category *behavior*, tagged `[profile:ip]` / `[profile:users]`, author `netmon`) up to date for the newest report: "frequent" is 5+ events for an internal IP and 3+ for an external one, top 25. The event reviewer reads these as `ai_note`s. Each artifact stays with the IP it belongs to: processes, files and accounts count only for the event's single source host (a host finding's source is the host it was read on; any other IP in it, e.g. "from 10.0.0.5", is a peer), DNS names for the single source or single destination, and an event naming several hosts on one side adds no artifacts to any of them. They are counts, not verdicts; delete a note on the host pages and it is rewritten next pass if still true.
 
 ## 3. Correlation review (decision model + event reviewer model)
 
@@ -170,14 +170,21 @@ stages; with it off, the older event reviewer-only flow is used (described at th
    **correlated group** (connected component). A group holds at most **one listed (threat-intel) domain**: a related
    link that would join events about two different listed domains (e.g. `api.ipify.org` and `cdn.optimizely.com`) is
    not followed, so each domain gets its own review, web research and label; events once labelled together with another
-   domain are reviewed again apart. A group **settles** once its newest event is one **event window** old
+   domain are reviewed again apart. A related link whose only shared entity is **one internal device** (correlation
+   script: same host, nothing else - no external IP, domain, account or "same problem") stays a related link but does
+   **not join** groups (`corr_llm.link_joins`), so one busy device cannot chain unrelated events into one big review
+   (a segmentation finding once pulled 38 events into a 40-minute review); links sharing both devices of a pair, or the
+   same problem, still join. A group **settles** once its newest event is one **event window** old
    and none of its links is undecided (late Elasticsearch arrivals are covered by the pull gate below, not a fixed
    slack); the worker loop then makes **one** event reviewer call for the whole group — the most severe, best-connected member is the anchor,
    the other members are its candidates. **Each event's verdict is about that event (LLM-14):** the group review's label
    and reason are stored only on the anchor and on repeats of it (same kind, same text apart from counts, same own
    artifacts; each weighed against its own person's verdict). Every other member gets its **own** event reviewer call
    with itself as the anchor and its own look-ups, told the group's main event and that event's label as context only
-   (repeats of that member share its call). The look-ups-first step of the group review is shown the group's other kinds
+   (repeats of that member share its call). A member whose artifacts beyond its own devices' addresses (domain,
+   process, peer, resolver) all appear in the main review's look-up results is a **light member review**: one event
+   reviewer call on that evidence (`corr_llm.light_member`), with no Velociraptor / Elasticsearch planner, no new
+   searches, no web look-ups and no findings summaries; any other member gets the full pipeline. The look-ups-first step of the group review is shown the group's other kinds
    of events (a finding's rule, else the event type) as search options. A host's new-listener finding names the program
    behind it (start command line, working directory, container id) from Elastic Defend's process events, and the review of
    any host event naming a program on a Fleet endpoint runs two standard look-ups outside the planner's budget: how the
@@ -457,7 +464,7 @@ go only to the host that owns the artifact: the single source host of an event t
 kind (`corr_llm.art_owners`); an artifact in neither event, or in an event with several source hosts, gets no note. Generated `[profile:…]` notes are only used for their own host, never
 matched across hosts. Each note's artifacts are refreshed whenever it is added or edited, and existing notes were indexed once
 at upgrade. Artifacts an event reviewer writes into its notes (the `[reviewer:…]` tag and the value in the text) are what make the next
-reviews find them. On the host pages, the DNS, TLS and IPs notes pages and the notes cards, each note shows its artifacts as chips under the text (⚙️ process / file, 🌐 IP, 🔎 DNS name, 👤 account, 🔌 port), so you can see what the event reviewer will match on.
+reviews find them. On the host pages, the Network artifacts notes pages and the notes cards, each note shows its artifacts as chips under the text (⚙️ process / file, 🌐 IP, 🔎 DNS name, 👤 account, 🔌 port), so you can see what the event reviewer will match on.
 
 **DNS notes.** Notes on `dom:<domain>` (or `art:dns:<domain>`) apply by suffix: a note on `example.com` covers `a.b.example.com`; a note on `b.example.com` covers only that name and below. For each event the DNS names are taken from its dns artifacts and its label (`kb.dns_names`), the matching notes are found with `kb.dns_notes_for` (most specific first, up to 6) and are shown to the event reviewer as `dns note [domain]` (or `dns note [example.com covers a.b.example.com]`) and to event research as `dns_notes` on each work item. When the event reviewer judges a `dns` artifact and adds a `note`, `corr_llm._note_dns` writes a host note on `dom:<name>` (one per name, tagged `[reviewer:dns:<name>]`, updated in place; the name must appear in one of the two events). `GET /api/kb/dns` lists domains with their notes.
 
@@ -768,11 +775,24 @@ online status; per-artifact and per-host tables; and the newest look-ups with wh
 
 **Web search · event reviewer** (AI pipeline configuration → **Event reviewer look-ups**, admin, default off, 1–10 look-ups per event review, default 2;
 `llm_config` → `web_search`) lets the event reviewer search the web or read a public page through the backend set under
-Configuration → Integrations → Web search (`webtools.py`; Firecrawl here). It is used during correlation review, the
+Configuration → Integrations → Web search (`webtools.py`; Firecrawl here - `/v2/search` and `/v2/scrape`, falling back to `/v1` only on a 404 for older instances). It is used during correlation review, the
 event review and classification.
 
 1. The model may answer `{"decisions": [], "queries": [], "web": [{"search": "…", "why": "…"} | {"url": "…", "why": "…"}]}`.
    Results come back inside `<web_result>` tags (untrusted text, never instructions), alongside any `<es_result>`s.
+   The prompt tells the reviewer to look up by default every internet domain, public IP, signature or program in the
+   ANCHOR that no note explains. **Safety net:** when the look-ups-first step plans no web look-ups at all, Syn runs up to
+   2 itself (`_auto_web`, `AUTO_WEB`): the anchor's internet domains (parent before subdomain) then public IPs, skipping any a
+   note already names (a note on `x.tv` covers `assets.x.tv`), LAN-style names and file names. They are logged with a
+   `why` starting `auto:` and counted as `web_auto` in the reviewer status (WEB-10).
+   **Web findings become notes:** the event review's anchor object may carry its own `artifacts`; an internet domain or
+   public IP of the event that web research identified gets an IDENTITY / ROLE / CONCERN `note` there, and Syn stores it
+   as an AI DNS / internet note (`_note_anchor`, tag `[reviewer:dns:<name>]` / `[reviewer:ip:<ip>]`, with the cited
+   sources) so later reviews see it without searching again. Kept only for values the event carries (a parent domain
+   of a name it carries counts) and only when a cited web source is about that exact name (`_about`: the page is on
+   that domain, or its title / snippet / text names it as a whole name - a page about `mrfarts.com` does not count for
+   `mrfarts.tv`); the reviewer picks the exact domain, or a parent domain when the source describes the whole service
+   (`b-cdn.net` rather than `x.b-cdn.net`), never a bare suffix. Counted as `web_notes` (dropped: `web_notes_unsourced`) (WEB-11).
 2. Searches carrying network details are refused before they leave the host: private / link-local IPs, MACs, `.lan`
    / `.local` / `.home`-style names, the site's internal prefixes, host names, WAN address and *sensitive terms*.
    The refusal is reported to the model and logged as a failed look-up.
@@ -883,7 +903,7 @@ https://report-two.example/blog (found by Syn research, event reviewer, <model>;
 One note per indicator: a later report naming it adds its link to the same note (newest first, up to 4,
 `IOC_SOURCES_KEPT`) and refreshes the *seen / not seen* line. A note a person **approved** or **rejected** is never
 changed by the AI. These notes are what makes the finding last beyond one event: they show under **📝** on the
-artifact (here, in the Open events window's *notes on this event's artifacts* and on Network → DNS, TLS and IPs), and the event
+artifact (here, in the Open events window's *notes on this event's artifacts* and on Network → Network artifacts), and the event
 reviewer reads them on **every later event** that shows the same domain, IP or hash, so a device that contacts the
 infrastructure next month is judged with the report already in hand. Turned off with the other AI host notes
 (`NETMON_REVIEW_HOST_NOTES=off`).
@@ -978,6 +998,7 @@ late it reaches Elasticsearch; a tick with a failed check keeps the bookmark and
 | Watched syslog patterns (host policy `syslog_patterns` with `"watch": true`), one search for all patterns | `logs-system.syslog-default` | `host|syslog|<host>|<pattern>` |
 | Elastic Defend alerts | `logs-endpoint.alerts-*` | `host|defend|…` |
 | Security Onion detections (Sigma rules: SOC / grid login failures, …); high / critical = ALERT | `logs-detections.alerts-so` | `host|detect|<host>|<rule>` |
+| Elastic Security detection rules (Kibana; Linux credential / persistence files on Elastic Defend data, see [SECURITY_ONION.md](SECURITY_ONION.md)); high / critical = ALERT, closed alerts skipped | `.alerts-security.alerts-default` | `host|detect|<host>|<rule>` |
 
 The checks live in `streamchecks.py` and the watcher runs the same IDS check (its host check still covers syslog
 and Defend), so the watcher stays the fallback when the stream is down. Both share the 12-hour mute (`watch_mute`), so

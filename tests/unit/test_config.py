@@ -111,7 +111,7 @@ class TestSiteCfg(unittest.TestCase):
         """
         store.cfg_save("site", {"es_url": "https://192.0.2.1:9200", "sensitive_terms": ["secret"], "site_name": "lab"})
         p = site_cfg.public()
-        self.assertEqual(set(p), {"site_name", "internal_prefixes", "host_ips", "display_names", "honeypot_ips", "self_host",
+        self.assertEqual(set(p), {"site_name", "internal_prefixes", "host_ips", "display_names", "self_host",
                                   "sensor_ip", "admin_workstations", "kibana_url", "kibana_data_view", "unifi_web_url", "unifi_paths"})
         self.assertEqual(p["site_name"], "lab")
         self.assertNotIn("es_url", p)

@@ -3,7 +3,7 @@
 
 // Endpoint (Elastic agent) hostname -> IP hints, from the server's site config (/api/site; never hard-coded here).
 const HOST_IP_HINTS = {};
-const SITE = { site_name: "", internal_prefixes: [], display_names: {}, honeypot_ips: [] };
+const SITE = { site_name: "", internal_prefixes: [], display_names: {} };
 const isInternal = (ip) => SITE.internal_prefixes.some((p) => String(ip).startsWith(p));
 
 const S = { snaps: [], snap: null, hist: [], reg: {}, charts: [], idx: null, acks: {}, showAcked: {}, me: { role: "user" } };
@@ -186,6 +186,14 @@ function vdTap(eid, html, t, k) {
   if (!html || (!eid && !(t && k)) || S.me?.role === "user") return html || "";
   return `<span class="vd-tap" role="button" tabindex="0" data-vd="${esc(eid || "")}"${t && k ? ` data-vdt="${esc(t)}" data-vdk="${esc(k)}"` : ""}>${html}</span>`;
 }
+// golden recycle logo next to a verdict that was recycled (reused) from an earlier AI pipeline run of the same event on the
+// same host; ru = class.reuse {src, src_label, run, next}
+function recycleTitle(ru) {
+  const d = (s) => s ? new Date(s * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "?";
+  return `Verdict recycled: this repeat of${ru.src_label ? ` "${String(ru.src_label).slice(0, 120)}"` : " the event"} on the same host took the verdict of the AI pipeline run at ${d(ru.run)} instead of running again. It runs again after ${d(ru.next)}.`;
+}
+function recycleBadge(ru) { return ru ? `<span class="recyc" role="img" aria-label="verdict recycled" title="${esc(recycleTitle(ru))}"></span>` : ""; }
+function recycleEl(ru) { const e = document.createElement("span"); e.className = "recyc"; e.setAttribute("role", "img"); e.setAttribute("aria-label", "verdict recycled"); e.title = recycleTitle(ru); return e; }
 function pendBadge(c, short) {
   const p = c?.pending; if (!p) return "";
   const at = pendSettles(p);
@@ -339,7 +347,9 @@ function listMode(wrap, cols, st, render) {
   if (wrap.dataset.lm) return; wrap.dataset.lm = "1";
   const tw = () => wrap.querySelector(".tblwrap"), tbl = () => wrap.querySelector("table");
   let lastW = 0, sortSel = null;
-  const sortable = cols.filter((c) => c.t && !c.k.startsWith("_"));
+  const sortable = cols.filter((c) => c.t && (!c.k.startsWith("_") || c.sortT));
+  // time columns open newest first (sortDesc, or a time-like title); occCol/"last" sorts are already negated, so they stay ascending
+  const firstDir = (c) => (c?.num || c?.sortDesc || (!c?.sort && /^(last|when|time|first seen|last seen|checked in)/i.test(c?.t || "")) ? -1 : 1);
   const decide = () => {
     const w = wrap.clientWidth; if (!w || !tw()) return;
     if (w === lastW) return; lastW = w;
@@ -349,8 +359,8 @@ function listMode(wrap, cols, st, render) {
     t.classList.toggle("as-list", wide);
     if (wide && !sortSel && sortable.length > 1) {
       sortSel = document.createElement("select"); sortSel.className = "lm-sort"; sortSel.setAttribute("aria-label", "Sort list");
-      [...sortable.map((c) => [c.k, "Sort: " + c.t]), ["__dir", "⇅ Reverse order"]].forEach(([v, t]) => sortSel.add(new Option(t, v)));
-      sortSel.onchange = () => { if (sortSel.value === "__dir") st.dir = -st.dir; else { st.dir = st.key === sortSel.value ? st.dir : (cols.find((c) => c.k === sortSel.value)?.num ? -1 : 1); st.key = sortSel.value; }
+      [...sortable.map((c) => [c.k, "Sort: " + (c.sortT || c.t)]), ["__dir", "⇅ Reverse order"]].forEach(([v, t]) => sortSel.add(new Option(t, v)));
+      sortSel.onchange = () => { if (sortSel.value === "__dir") st.dir = -st.dir; else { st.dir = st.key === sortSel.value ? st.dir : firstDir(cols.find((c) => c.k === sortSel.value)); st.key = sortSel.value; }
         sortSel.value = st.key ?? sortable[0].k; render(); };
       (wrap.querySelector(".tbltools") || wrap).prepend(sortSel);
     }
@@ -495,8 +505,16 @@ function occHtml(id) {
   if (T && !S.evTimes.pending) return `<span class="muted small" title="No Elasticsearch record time for this row">—</span>`;
   return `<span class="muted small" title="Looking up the Elasticsearch record time…">…</span>`;
 }
-const occCol = (idOf) => ({ k: "_occ", t: "Occurred", fmt: (v, x) => { const id = idOf(x) || ""; return `<span class="evt-occ" data-ev="${esc(id)}">${occHtml(id)}</span>`; },
-  sort: (x) => { const v = S.evTimes?.times?.[idOf(x)]; return v && v[1] ? -v[1] : 0; } });
+const occCol = (idOf) => ({ k: "_occ", t: "Occurred", sortT: "Occurred (newest first)", fmt: (v, x) => { const id = idOf(x) || ""; return `<span class="evt-occ" data-ev="${esc(id)}">${occHtml(id)}</span>`; },
+  sort: (x) => { const v = S.evTimes?.times?.[idOf(x)]; return v && v[1] ? -v[1] : 0; } });  // no time yet: last
+// the loaded time range in ms (Posture lists only what happened inside it)
+const rangeMs = () => [Date.parse(S.range?.start) || 0, Date.parse(S.range?.end) || Date.now()];
+const inRangeT = (t) => { const v = Date.parse(t); if (!v) return false; const [a, b] = rangeMs(); return v >= a - 6e4 && v <= b + 6e4; };
+// Posture lists only what happened in the time range: a row whose own first..last times are known and miss the range is dropped
+// (rows without times come from a query bounded to the range; `need` drops them too, for data that once was wider than the range)
+// an event with a final "no Elasticsearch record in this range" answer from /api/events/times did not happen in the range (hidden on Posture)
+const evIn = (id) => { if (!id || S.evTimes?.sid !== S.snap?.id || S.evTimes.pending) return true; const v = S.evTimes.times?.[id]; return !(v && !v[0]); };
+const happenedInRange = (first, last, need) => { const f = Date.parse(first) || Date.parse(last), l = Date.parse(last) || f; if (!f) return !need; const [a, b] = rangeMs(); return l >= a - 6e4 && f <= b + 6e4; };
 // IDS events "Verdict": the stored verdict of the signature's event (ids|<name> ids are stable, so the last label
 // carries over windows and ranges, unlike the Related-column flair that only covers the loaded snapshot): the event
 // reviewer's label (a person's applied verdict marked 👤), Pending review / Not reviewed, and the research note verdict.
@@ -516,6 +534,7 @@ function vdNodes(id) {
       lab = vdEl("span", `note-v v-${vdCls(c.label)}`, `${o?.applied ? "👤 " : ""}${c.label}`,
         `${o?.applied ? `A person's ${o.verdict} verdict (the event reviewer said ${o.model_label || "?"})` : `Event reviewer${pct(c.confidence)}`}${c.at ? " · " + ft(new Date(c.at * 1000).toISOString()) : ""}: ${c.reason || ""}`);
       if (c.pending) { const w = document.createElement("span"); w.append(lab, " ", vdEl("span", "pend-flair", "⏳ Pending review", pendTitle(c.pending))); lab = w; }
+      if (c.reuse) { const w = document.createElement("span"); w.append(lab, recycleEl(c.reuse)); lab = w; }
     }
     if (S.me?.role !== "user") { const t = vdEl("span", "vd-tap"); t.setAttribute("role", "button"); t.tabIndex = 0; t.dataset.vd = id; t.append(lab); lab = t; }  // tap: verdict pop-up
     out.push(lab);
@@ -546,17 +565,29 @@ async function loadVerdicts() {
     }
   } finally { vdBusy = false; }
 }
-let evTimesBusy = false;
+let evTimesBusy = null;  // the snapshot id a poll loop is running for (a new range starts its own loop)
 function loadEvTimes(tries = 0) {
-  const sid = S.snap?.id; if (!sid || (evTimesBusy && tries === 0)) return;
-  if (S.evTimes?.sid === sid && !S.evTimes.pending && tries === 0) return;
-  evTimesBusy = true;
+  const sid = S.snap?.id; if (!sid || (evTimesBusy === sid && tries === 0)) return;
+  const occMissing = () => [...document.querySelectorAll(".evt-occ[data-ev]")].some((el) => el.dataset.ev && !(el.dataset.ev in (S.evTimes?.times || {})));
+  if (S.evTimes?.sid === sid && !S.evTimes.pending && tries === 0) {  // rows drawn after the last answer (sections still arriving): ask again
+    setTimeout(() => { if (evTimesBusy !== sid && S.snap?.id === sid && occMissing()) loadEvTimes(1); }, 0);
+    return;
+  }
+  evTimesBusy = sid;
+  const done = () => { if (evTimesBusy === sid) evTimesBusy = null; };
   api("/api/events/times?id=" + encodeURIComponent(sid)).then((d) => {
-    if (S.snap?.id !== sid) { evTimesBusy = false; return; }
-    S.evTimes = { sid, times: d.times || {}, pending: d.pending || 0 };
+    if (S.snap?.id !== sid) return done();  // the range changed: its own loop takes over
+    // rows the server did not list yet (a range whose sections were still arriving): ask again too
+    const missing = [...document.querySelectorAll(".evt-occ[data-ev]")].some((el) => el.dataset.ev && !(el.dataset.ev in (d.times || {})));  // (before S.evTimes is replaced)
+    const again = (d.pending || missing) && tries < 75 && /^#\/security\b/.test(location.hash);
+    const was = S.evTimes?.sid === sid && S.evTimes.pending;
+    S.evTimes = { sid, times: d.times || {}, pending: again ? d.pending || 1 : 0 };
     document.querySelectorAll(".evt-occ[data-ev]").forEach((el) => { const h = occHtml(el.dataset.ev); if (el.innerHTML !== h) el.innerHTML = h; });
-    if (d.pending && tries < 30 && /^#\/security\b/.test(location.hash)) setTimeout(() => loadEvTimes(tries + 1), 4000); else evTimesBusy = false;
-  }).catch(() => { evTimesBusy = false; });
+    if (again) { setTimeout(() => loadEvTimes(tries + 1), 4000); return; }
+    done();
+    const gone = [...document.querySelectorAll(".evt-occ[data-ev]")].some((el) => !evIn(el.dataset.ev));  // rows with no record in the range: drop them
+    if (/^#\/security\b/.test(location.hash) && (gone || (was && [...S._tstate?.values?.() || []].some((s) => s.key === "_occ")))) rerender();  // Occurred sort: now with every time
+  }).catch(done);
 }
 const baseFind = (an) => ((an && an.findings) || []).filter((f) => f.kind !== "segmentation").map((f) => (f.host_ip === undefined ? Object.assign(f, { host_ip: findHostIp(f) }) : f));
 // Segmentation findings / Fix-list "seg|" issues / lateral violations share ONE stable flow key ("<src MAC or IP>|<dst>|<port>",
@@ -696,7 +727,7 @@ window.chatCanOpt = () => ["admin", "defender"].includes(S.me?.role);
 window.chatOptGet = (k, d) => { const v = localStorage.getItem("chatopt." + k); return v === null ? d : v === "1"; };
 window.chatOptBar = () => {
   const w = document.createElement("div"); w.className = "chat-opts small";
-  w.innerHTML = `<label title="Let the AI query the network's Elasticsearch logs (Security Onion). On by default."><input type="checkbox" data-o="es"> 🔎 Elasticsearch</label><label title="Let the AI search the web and read pages. Off by default; page text is untrusted."><input type="checkbox" data-o="web"> 🌐 Web research</label><label title="Let the AI ask Velociraptor what is running on a host right now (read-only look-ups on hosts that run the agent). On by default."><input type="checkbox" data-o="vr"> <img class="vr-ico" src="/vr-raptor.svg" alt=""> Ask Velociraptor</label>`;
+  w.innerHTML = `<label title="Let the AI query the network's Elasticsearch logs (Security Onion). On by default."><input type="checkbox" data-o="es"> <img class="opt-ico" src="/es-search.svg" alt=""> Elasticsearch</label><label title="Let the AI search the web and read pages. Off by default; page text is untrusted."><input type="checkbox" data-o="web"> <img class="opt-ico" src="/web-globe.svg" alt=""> Web research</label><label title="Let the AI ask Velociraptor what is running on a host right now (read-only look-ups on hosts that run the agent). On by default."><input type="checkbox" data-o="vr"> <img class="vr-ico" src="/vr-raptor.svg" alt=""> Ask Velociraptor</label>`;
   for (const i of w.querySelectorAll("input")) { i.checked = window.chatOptGet(i.dataset.o, i.dataset.o !== "web"); i.onchange = () => { localStorage.setItem("chatopt." + i.dataset.o, i.checked ? "1" : "0"); document.querySelectorAll(`.chat-opts input[data-o="${i.dataset.o}"]`).forEach((o) => { o.checked = i.checked; }); }; }
   return w;
 };
@@ -1120,10 +1151,38 @@ function riskHostLink(h) {
   const eh = endpointHosts().find((x) => hostMatch(x, h.id));
   return eh ? hostLink(eh) : esc(h.name);
 }
+// 👑 Crown jewel on a host's risk card (admin): a pinned note flagged crown_jewel on the device (impact 5 in risk scoring).
+const isJewel = (ip) => (S.reg?.flags?.crown_jewel || []).includes(ip);
+function jewelCtl(rk) {
+  if (!rk.ip) return "";
+  const on = isJewel(rk.ip);
+  if (!isAdmin() && S.me.role !== "defender") return on ? `<span class="badge sev-info" title="Crown jewel: maximum impact in risk scoring">👑 Crown jewel</span>` : "";
+  return on ? `<span class="badge sev-info" title="Crown jewel: maximum impact in risk scoring (a pinned note)">👑 Crown jewel</span> <button type="button" class="jewel-btn" data-ip="${esc(rk.ip)}" data-act="off" title="Remove the crown-jewel note">Remove</button>`
+    : `<button type="button" class="jewel-btn" data-ip="${esc(rk.ip)}" data-act="on" title="Mark as a crown jewel: impact 5 in risk scoring (saved as a pinned note)">👑 Make crown jewel</button>`;
+}
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest(".jewel-btn"); if (!b) return;
+  e.preventDefault(); const ip = b.dataset.ip, mac = S.snap?.raw?.devices?.[ip]?.mac || S.idx?.byIp?.[ip]?.mac;
+  try {
+    if (b.dataset.act === "on") {
+      const why = prompt(`Why is ${ip} a crown jewel? (e.g. stores all network data, holds admin credentials)`); if (!why || !why.trim()) return;
+      b.disabled = true; b.textContent = "Saving… (rescoring risk)";
+      await apiPost("/api/kb/host", { action: "add", subject: "ip:" + ip, category: "risk", text: "Crown jewel: " + why.trim(), flag: "crown_jewel" });
+    } else {
+      if (!confirm(`Remove ${ip} as a crown jewel? Its impact goes back to what its zone / device class gives.`)) return;
+      b.disabled = true; b.textContent = "Removing… (rescoring risk)";
+      const subs = ["ip:" + ip, mac && "mac:" + String(mac).toLowerCase()].filter(Boolean).join(",");
+      const ns = ((await api("/api/kb/host?s=" + encodeURIComponent(subs))).notes || []).filter((n) => n.flag === "crown_jewel");
+      for (const n of ns) await apiPost("/api/kb/host", { action: "delete", id: n.id });
+    }
+    const [reg, rsk] = await Promise.all([api("/api/registry"), api("/api/risk?id=" + encodeURIComponent(S.snap.id))]);
+    S.reg = reg; S.risk = rsk; rerender();
+  } catch (er) { b.disabled = false; alert(er.message); }
+}, true);
 function riskCard(rk) {
   const n = S.risk.hosts.length;
   return card(`Risk to the network: ${riskBadge(rk.score)} <span class="muted small">rank ${rk.rank} of ${n} · <a href="#/risk">all</a></span>`,
-    `<div class="idgrid" style="margin-bottom:8px"><span class="k">Likelihood</span><span>${rk.likelihood} / 100</span><span class="k">Impact</span><span>${rk.impact} / 5 — ${esc(rk.impact_why)}</span></div>` +
+    `<div class="idgrid" style="margin-bottom:8px"><span class="k">Likelihood</span><span>${rk.likelihood} / 100</span><span class="k">Impact</span><span>${rk.impact} / 5 — ${esc(rk.impact_why)} ${jewelCtl(rk)}</span></div>` +
     RISK_COMP.map(([k, l, mx, c]) => `<div style="display:grid;grid-template-columns:120px 1fr 50px;gap:8px;align-items:center;font-size:12px"><span class="k">${l}</span><div class="bar"><span style="width:${(100 * (rk.components[k] || 0)) / mx}%;background:${c}"></span></div><span class="num">${rk.components[k] || 0}/${mx}</span></div>`).join("") +
     (rk.drivers.length ? `<h3>Why</h3><ul class="small" style="margin:0;padding-left:18px">${rk.drivers.map((d) => `<li><span class="chip">${esc(d.type)}</span> ${linkifyIps(d.text)}</li>`).join("")}</ul>` : ""));
 }
@@ -1184,7 +1243,7 @@ V.risk = (el) => {
     ], KV, { sort: "score", limit: 40 })));
   }
   el.appendChild(card("Scoring model", `<div class="small"><p><b>Host likelihood</b> (0–100) = exposure (≤25: internet-facing services, threat-listed probes, DMZ) + weaknesses (≤30: combined fix-list items on the host) + threat activity (≤25: behaviour anomalies, non-benign IDS alerts, beacons, threat-intel contacts) + lateral reach (≤10: other zones reached, policy violations) + visibility gaps (≤10: unknown device, missing/degraded EDR, DNS bypass).</p>
-    <p><b>Impact</b> (1–5): the sensor, the gateway and the crown-jewel hosts configured in the site settings (Settings → Policy and Site) = 5; servers/AI = 5; k8s and work machines = 4; personal devices, DMZ = 3; IoT, cameras, media, consoles = 2. Score = likelihood × impact / 5.</p>
+    <p><b>Impact</b> (1–5): the sensor, the gateway and the crown-jewel hosts (👑 on a host's risk card, admins and network defenders; pinned notes) = 5; servers/AI = 5; k8s and work machines = 4; personal devices, DMZ = 3; IoT, cameras, media, consoles = 2. Score = likelihood × impact / 5.</p>
     <p><b>Vulnerability</b> = severity base (high ${R.model.sev_base.high}, medium ${R.model.sev_base.medium}, low ${R.model.sev_base.low}) × kind factor × host exposure (internet-facing 1.4, DMZ 1.3, server 1.15) × recurrence (+8% per repeat, max +40%). Weights live in <span class="mono">dashboard/app/risk.py</span>.</p>
     <p><b>Containers</b> (Kubernetes workloads) use the same scale. Exposure: published by an ingress (more for several hosts, +4 without TLS), NodePort / LoadBalancer services, hostNetwork. Weaknesses: critical/high CVEs in the running image (Trivy), privileged, host namespaces / hostPath, secrets in environment variables, root, failed CIS pod checks. Threat: Security Onion container-log signals (exempt ones ignored), Kubernetes security events, IDS alerts on the pod IPs. Reach: node access (privileged / host), no NetworkPolicy in the namespace, mounted API token. Visibility: cluster without container logs in Security Onion, images not scanned. Impact: 5 when it can take over its node or is cluster infrastructure (kube-*, CNI, storage, cert-manager…), 4 when it holds secrets or serves users, otherwise 3; override per namespace or workload in host_policy <span class="mono">k8s.impact</span>.</p></div>`));
 };
@@ -1346,7 +1405,7 @@ function segClearedCard() {
   const rows = C.map(([k, a]) => { const [src, dst, port] = k.split("|"); const sip = src.includes(":") ? macIp[src] : src;
     const v = viol.find((x) => x.src === sip && x.dst === dst && String(x.port) === port);
     return { key: k, at: a.at, label: a.label || k, src: sip || src, dst, port, by: a.note || "", seen: v ? `${fn(v.conns)} conns in this time range` : "not seen in this time range", reason: v?.reason || "" }; });
-  const c = card(`Cleared segmentation (${rows.length})`, `<div class="small muted" style="margin-bottom:6px">Flows you marked as expected. They are hidden from Posture and Risk, shown as allowed on Lateral movement, left out of correlation, and stay cleared on future snapshots. Uncheck to bring one back. To make it permanent for everyone (and the nightly analysis), add it to the <span class="mono">allow</span> list in the network policy (Settings → Policy and Site).</div>`);
+  const c = card(`Cleared segmentation (${rows.length})`, `<div class="small muted" style="margin-bottom:6px">Flows you marked as expected. They are hidden from Posture and Risk, shown as allowed on Lateral movement, left out of correlation, and stay cleared on future snapshots. Uncheck to bring one back. To make it permanent for everyone (and the nightly analysis), add it to the <span class="mono">allow</span> list in the network policy (Settings → Endpoint policy).</div>`);
   c.appendChild(table(null, [
     { k: "_ack", t: "✓", fmt: (v, r) => `<input type="checkbox" class="ack-cb" data-t="seg" data-k="${esc(r.key)}" data-l="${esc(r.label)}" checked title="Uncheck to bring it back">` },
     { k: "label", t: "Flow", fmt: (v, r) => `${esc(v)}<div class="small muted mono">${S.idx?.nameOf?.(r.src) ? esc(S.idx.nameOf(r.src)) + " " : ""}${esc(r.src)} → ${esc(r.dst)}:${esc(r.port)}</div>` },
@@ -1381,24 +1440,35 @@ window.suppressRulesCard = suppressRulesCard;
 // triage research_notes: list of strings (schema), but tolerate a single string (paragraphs) or other junk
 const researchNotes = (v) => (Array.isArray(v) ? v : typeof v === "string" ? v.split(/\n\s*\n|\n(?=\s*[-*•] )/) : [])
   .map((n) => (typeof n === "string" ? n : JSON.stringify(n)).replace(/^\s*[-*•]\s+/, "").trim()).filter(Boolean);
+// Baseline finding -> its stored event id. Threat-intel contact findings are not stored as findings: correlate folds them
+// into the threat-intel event of the same feed match (ti|dom|<domain>, ti|out|<ip>), which carries the verdict and firings.
+const fId = (x) => `f|${x.kind}|${x.device || ""}|${x.detail || ""}`;
+function bfId(x) {
+  const d = String(x.detail || "");
+  if (x.kind === "ti-domain") { const m = d.match(/^looked up (\S+) - listed/); if (m) return `ti|dom|${m[1]}`; }
+  if (x.kind === "ti-ip-out" || x.kind === "ti-ip-out-reputation") { const m = d.match(/^(?:connected to|talked to) (\d+\.\d+\.\d+\.\d+)/); if (m) return `ti|out|${m[1]}`; }
+  return fId(x);
+}
 // Posture rows open the Open events window (openevents.js); Back closes it and stays on Posture (backclose.js)
-const postOpen = (ids, fb) => ({ onclick: (x, tr) => { const f = fb(x); window.oeOpenEvent?.(ids(x), f); } });
+const postOpen = (ids, fb) => ({ onclick: (x, tr) => { const f = fb(x), v = S.evTimes?.times?.[ids(x)[0]];
+  if (v && v[0]) { f.et0 = v[0]; f.et1 = v[1] || v[0]; }
+  window.oeOpenEvent?.(ids(x), { ...f, rangeOnly: true }); } });
 V.security = (el) => {
   const raw = S.snap.raw, an = S.snap.analysis || {}, tr = S.snap.triage || {}, ti = raw.threat_intel || {};
   loadEvTimes();
-  el.innerHTML = `<h1>Posture</h1><div class="small muted" style="margin:-4px 0 10px">The history of the selected time range, not the to-do list. Time based: the findings, IDS events, segmentation violations, beacons and threat-intel hits below show only what happened in the time range chosen in the header 🕒 (a nightly report window loads instantly; any other range is collected for exactly that time). The AI triage alarms and research notes always follow the nightly report that ends inside the range. Check-offs and suppress rules are not time based: they stay in force for every range, and anything unchecked and older than the range remains on <a href="#/events">Open events</a>. Each finding is listed as reported, so one condition can appear as several rows; Open events collapses repeats into one.</div>`;
+  el.innerHTML = `<h1>Posture</h1><div class="small muted" style="margin:-4px 0 10px">The history of the selected time range, not the to-do list. Time based: the findings, IDS events, segmentation violations, beacons and threat-intel hits below show only what happened in the time range chosen in the header 🕒 (a nightly report window loads instantly; any other range is collected for exactly that time). The AI triage alarms and research notes always follow the nightly report that ends inside the range. Anything with no record of it happening inside the range (for example a status finding such as an agent that is not protected) is left out. Check-offs and suppress rules are not time based: they stay in force for every range, and anything unchecked and older than the range remains on <a href="#/events">Open events</a>. Each finding is listed as reported, so one condition can appear as several rows; Open events collapses repeats into one.</div>`;
   { const to = new URLSearchParams(location.hash.split("?")[1] || "").get("to"); if (to) setTimeout(() => { const c = document.getElementById(to); if (!c) return; c.classList.remove("collapsed"); c.scrollIntoView({ block: "start" }); }, 50); }
-  const BF = ackSplit("finding", baseFind(an), "sec-find");
-  el.appendChild(card(`Baseline findings (${BF.open.length} open)${BF.toggle}`, table(null, [ackCol("finding", (x) => `${x.kind}: ${x.detail}`), askPivCol("baseline finding", (x) => `${x.kind}: ${x.detail}`, "baseline finding"), { k: "severity", t: "Severity", fmt: badge, sort: (x) => sevRank(x.severity) }, { k: "kind", t: "Kind" }, { k: "device", t: "Device", fmt: (v, x) => devCell(v, x.host_ip, x.name), sort: (x) => `${devNameFor(x.device, x.host_ip, x.name) || "~"} ${x.device || ""}` }, { k: "host_ip", t: "Host IP", fmt: (v) => v ? ipLink(v) : "—", sort: (x) => x.host_ip || "~" }, { k: "detail", t: "Detail", fmt: linkifyIps }, occCol((x) => x.kind && `f|${x.kind}|${x.device || ""}|${x.detail || ""}`)], BF.show, { filter: true, sort: "severity", dir: 1, rowClass: ackRowCls("finding"), ...postOpen((x) => [`f|${x.kind}|${x.device || ""}|${x.detail || ""}`], (x) => ({ eid: `f|${x.kind}|${x.device || ""}|${x.detail || ""}`, type: "finding", label: `${x.kind}: ${x.detail}`, sev: x.severity, item: x })), evId: (x) => x.kind && `f|${x.kind}|${x.device || ""}|${x.detail || ""}`,
+  const BF = ackSplit("finding", baseFind(an).filter((x) => !x.kind || evIn(bfId(x))), "sec-find");
+  el.appendChild(card(`Baseline findings (${BF.open.length} open)${BF.toggle}`, table(null, [ackCol("finding", (x) => `${x.kind}: ${x.detail}`), askPivCol("baseline finding", (x) => `${x.kind}: ${x.detail}`, "baseline finding"), { k: "severity", t: "Severity", fmt: badge, sort: (x) => sevRank(x.severity) }, { k: "kind", t: "Kind" }, { k: "device", t: "Device", fmt: (v, x) => devCell(v, x.host_ip, x.name), sort: (x) => `${devNameFor(x.device, x.host_ip, x.name) || "~"} ${x.device || ""}` }, { k: "host_ip", t: "Host IP", fmt: (v) => v ? ipLink(v) : "—", sort: (x) => x.host_ip || "~" }, { k: "detail", t: "Detail", fmt: linkifyIps }, vdCol((x) => x.kind && bfId(x)), occCol((x) => x.kind && bfId(x))], BF.show, { filter: true, sort: "severity", dir: 1, rowClass: ackRowCls("finding"), ...postOpen((x) => [bfId(x), fId(x)], (x) => ({ eid: bfId(x), type: "finding", label: `${x.kind}: ${x.detail}`, sev: x.severity, item: x })), evId: (x) => x.kind && bfId(x),
     urlFilter: { severity: ["Severity", (x, v) => eqi(x.severity, v)], kind: ["Kind", (x, v) => eqi(x.kind, v)], device: ["Device", (x, v) => eqi(x.device, v)] } })));
   { // endpoint / host findings (Elastic Agent, osquery, syslog); moved here from Endpoints
-    const hf = (S.snap.raw.hosts || {}).findings || [];
+    const hf = ((S.snap.raw.hosts || {}).findings || []).filter((x) => !x.key || evIn(`hf|${x.key}`));
     const HF = ackSplit("host", hf, "ep-find"), hfo = HF.open;
-    const hc = card(`Host findings (${hfo.length} open)${HF.toggle}`, HF.show.length ? table(null, [ackCol("host", (x) => x.text), askPivCol("host finding", (x) => x.text, "host finding"), { k: "priority", t: "Priority", fmt: badge, sort: (x) => sevRank(x.priority) }, hfHostCol((x) => x.key), hfToCol((x) => x.key, (x) => x.text), { k: "text", t: "Finding", fmt: (v, x) => linkifyIps(v) + (acked("host", x) ? ` <span class="muted small">checked ${esc(ft(ackInfo("host", x).at))}</span>` : "") }, occCol((x) => x.key && `hf|${x.key}`)], HF.show, { ...postOpen((x) => [`hf|${x.key}`], (x) => ({ eid: `hf|${x.key}`, type: "host", label: x.text, sev: /invest/i.test(x.priority) ? "high" : "medium", item: x })), filter: true, sort: "priority", dir: 1, rowClass: ackRowCls("host"), evId: (x) => x.key && `hf|${x.key}`,
+    const hc = card(`Host findings (${hfo.length} open)${HF.toggle}`, HF.show.length ? table(null, [ackCol("host", (x) => x.text), askPivCol("host finding", (x) => x.text, "host finding"), { k: "priority", t: "Priority", fmt: badge, sort: (x) => sevRank(x.priority) }, hfHostCol((x) => x.key), hfToCol((x) => x.key, (x) => x.text), { k: "text", t: "Finding", fmt: (v, x) => linkifyIps(v) + (acked("host", x) ? ` <span class="muted small">checked ${esc(ft(ackInfo("host", x).at))}</span>` : "") }, vdCol((x) => x.key && `hf|${x.key}`), occCol((x) => x.key && `hf|${x.key}`)], HF.show, { ...postOpen((x) => [`hf|${x.key}`], (x) => ({ eid: `hf|${x.key}`, type: "host", label: x.text, sev: /invest/i.test(x.priority) ? "high" : "medium", item: x })), filter: true, sort: "priority", dir: 1, rowClass: ackRowCls("host"), evId: (x) => x.key && `hf|${x.key}`,
       urlFilter: { hpri: ["Priority", (x, v) => eqi(x.priority, v)], hstate: ["State", (x, v) => (v === "checked") === !!acked("host", x)] } }) : `<div class="empty">All host findings checked off.</div>`);
     hc.id = "sec-hostfind"; el.appendChild(hc);
   }
-  const sigs = raw.alerts?.signatures || [];
+  const sigs = (raw.alerts?.signatures || []).filter((x) => happenedInRange(x.first, x.last));
   el.appendChild(grid("g2",
     chartCard("IDS events (top 15 by count)", barCfg(sigs.slice(0, 15).map((s) => s.name.slice(0, 60)), sigs.slice(0, 15).map((s) => s.count), { color: PALETTE[2], onClick: (i) => drill("security", { sig: sigs[i].name }) }), "", "tall"),
     chartCard("IDS alerts by category", doughnutCfg(sigs.reduce((o, s) => ((o[s.category] = (o[s.category] || 0) + s.count), o), {}), { onClick: (l) => drill("security", { category: l }) }))));
@@ -1409,31 +1479,33 @@ V.security = (el) => {
     { k: "severity", t: "Severity", fmt: (v, x) => `<span title="Suricata severity ${esc(v ?? "?")}">${badge(idsSev(x))}</span>`, sort: (x) => `${sevRank(idsSev(x))} ${String(1e9 - (x.count || 0)).padStart(10, "0")}` },
     { k: "name", t: "Signature" }, { k: "category", t: "Category", cls: "small" }, vdCol((x) => x.name && `ids|${x.name}`), { k: "count", t: "Count", num: true, bar: true, fmt: fn },
     { k: "src", t: "Sources", fmt: (v) => sortDesc(v).slice(0, 4).map(([k, n]) => ipLink(k) + " ×" + fn(n)).join("<br>"), sort: (r) => Object.keys(r.src || {}).join() }, { k: "dst", t: "Destinations", fmt: (v) => sortDesc(v).slice(0, 4).map(([k, n]) => ipLink(k) + " ×" + fn(n)).join("<br>"), sort: (r) => Object.keys(r.dst || {}).join() },
-    { k: "dport", t: "Ports", fmt: (v) => esc((v || []).join(", ")) }, { k: "last", t: "Occurred", fmt: (v, x) => { const a = x.first ? ft(x.first) : "", b = v ? ft(v) : a; return a && a !== b ? `${a} – ${b}` : b || "—"; }, sort: (x) => -(Date.parse(x.last) || 0) }],
+    { k: "dport", t: "Ports", fmt: (v) => esc((v || []).join(", ")) }, { k: "last", t: "Occurred", sortT: "Occurred (newest first)", fmt: (v, x) => { const a = x.first ? ft(x.first) : "", b = v ? ft(v) : a; return a && a !== b ? `${a} – ${b}` : b || "—"; }, sort: (x) => -(Date.parse(x.last) || 0) }],
     IE.show, { ...postOpen((x) => [`ids|${x.name}`], (x) => ({ eid: `ids|${x.name}`, type: "ids", label: x.name, sev: idsSev(x), item: x })), filter: true, sort: "severity", dir: 1, rowClass: ackRowCls("ids"), evId: (x) => x.name && `ids|${x.name}`, urlFilter: { sig: ["Signature", (x, v) => x.name === v], category: ["Category", (x, v) => eqi(x.category, v)] } })
     : `<div class="empty">All IDS events checked off.</div>`));
-  const SV = ackSplit("violation", an.violations || [], "sec-viol");
+  const SV = ackSplit("violation", (an.violations || []).filter((x) => happenedInRange(x.first, x.last)), "sec-viol");
   el.appendChild(grid("g2",
     card(`Segmentation violations (${SV.open.length} open)${SV.toggle}`, SV.show.length ? table(null, [{ k: "_ack", t: "Clear", sort: (x) => (acked("violation", x) ? 1 : 0),
       fmt: (v, x) => `<label class="seg-clr${acked("violation", x) ? " on" : ""}">${ackBox("violation", x, "")}<span>${acked("violation", x) ? "Cleared" : "Clear"}</span></label>${segSupBtn(x)}` },
-      askCol("segmentation violation", (x) => `${x.src} → ${x.dst}:${x.port} ${x.reason || ""}`), { k: "severity", t: "Sev", fmt: badge, sort: (x) => sevRank(x.severity) }, { k: "src", t: "Src", fmt: (v) => ipLink(v) }, { k: "dst", t: "Dst", fmt: (v) => ipLink(v) }, { k: "port", t: "Port" }, { k: "proto", t: "Proto" }, { k: "conns", t: "Conns", num: true, fmt: fn }, { k: "answered", t: "Ans", num: true, fmt: fn }, { k: "reason", t: "Reason", cls: "small" }], SV.show, { ...postOpen((x) => { const mac = String(S.snap.raw.devices?.[x.src]?.mac || "").toLowerCase(); return [mac && `seg|${mac}|${x.dst}|${x.port}`, `seg|${String(x.src).toLowerCase()}|${x.dst}|${x.port}`]; }, (x) => ({ eid: `seg|${x.src}|${x.dst}|${x.port}`, type: "finding", label: `segmentation: ${x.src} -> ${x.dst}:${x.port} ${x.reason || ""}`, sev: x.severity, item: x })), sort: "severity", dir: 1, rowClass: ackRowCls("violation") }) : `<div class="empty">All segmentation violations cleared. Use “show checked” in the card title to bring them back.</div>`),
+      askCol("segmentation violation", (x) => `${x.src} → ${x.dst}:${x.port} ${x.reason || ""}`), { k: "severity", t: "Sev", fmt: badge, sort: (x) => sevRank(x.severity) }, { k: "src", t: "Src", fmt: (v) => ipLink(v) }, { k: "dst", t: "Dst", fmt: (v) => ipLink(v) }, { k: "port", t: "Port" }, { k: "proto", t: "Proto" }, { k: "conns", t: "Conns", num: true, fmt: fn }, { k: "answered", t: "Ans", num: true, fmt: fn }, { k: "reason", t: "Reason", cls: "small" }, { k: "last", t: "Last seen", sortT: "Last seen (newest first)", fmt: (v) => (v ? ft(v) : "—"), sort: (x) => -(Date.parse(x.last) || 0) }], SV.show, { ...postOpen((x) => { const mac = String(S.snap.raw.devices?.[x.src]?.mac || "").toLowerCase(); return [mac && `seg|${mac}|${x.dst}|${x.port}`, `seg|${String(x.src).toLowerCase()}|${x.dst}|${x.port}`]; }, (x) => ({ eid: `seg|${x.src}|${x.dst}|${x.port}`, type: "finding", label: `segmentation: ${x.src} -> ${x.dst}:${x.port} ${x.reason || ""}`, sev: x.severity, item: x })), sort: "severity", dir: 1, rowClass: ackRowCls("violation") }) : `<div class="empty">All segmentation violations cleared. Use “show checked” in the card title to bring them back.</div>`),
     (() => { const BC = ackSplit("beacon", raw.beacons?.candidates || [], "sec-beacon"); return card(`Beacon candidates (${BC.open.length} open of ${fn(raw.beacons?.pairs_scored)} pairs)${BC.toggle}`, table(null, [ackCol("beacon", (b) => `${b.src} → ${b.dst}:${b.port} every ${b.interval_s}s`), askPivCol("beacon", (b) => `${b.src} → ${b.dst}:${b.port} every ${b.interval_s}s`, "beacon"), { k: "src", t: "Src", fmt: (v) => ipLink(v) }, { k: "dst", t: "Dst", fmt: (v, b) => `${esc(v)}:${esc(b.port)}<br><span class="muted small">${esc(b.name || "")} ${esc(b.asn || "")}</span>` }, { k: "interval_s", t: "Every (s)", num: true }, { k: "jitter_s", t: "Jitter", num: true }, { k: "conns", t: "Conns", num: true }, { k: "coverage_h", t: "Hours", num: true }, { k: "score", t: "Score", num: true }], BC.show, { filter: true, sort: "score", rowClass: ackRowCls("beacon") })); })()));
+  const tiIn = (ti.ip_hits_in || []).filter((x) => evIn(`ti|in|${x.ip}`));
   el.appendChild(grid("g3",
     (() => { const c = card("Threat-intel feeds", table(null, [{ k: "f", t: "Feed" }, { k: "s", t: "Status", cls: "small" }], entries(ti.feed_status).map(([f, s]) => ({ f, s })), { search: false }));
       c.insertAdjacentHTML("beforeend", `<div class="small muted" style="margin-top:6px">Indicators: ${entries(ti.feed_sizes).map(([k, v]) => esc(k) + " " + fn(v)).join(" · ")}</div>`); return c; })(),
-    card(`Inbound hits from listed IPs (${(ti.ip_hits_in || []).length})`, table(null, [askCol("threat-intel hit", (x) => `inbound from listed IP ${x.ip}`), { k: "ip", t: "Source", cls: "mono" }, { k: "feeds", t: "Feeds", fmt: (v) => esc((v || []).join(", ")) }, { k: "conns", t: "Conns", num: true }, { k: "targets", t: "Targets", fmt: (v) => entries(v).map(([k, n]) => ipLink(k) + " ×" + n).join("<br>") }, { k: "ports", t: "Ports", fmt: (v) => esc((v || []).join(",")) }, occCol((x) => `ti|in|${x.ip}`)], ti.ip_hits_in || [], { ...postOpen((x) => [`ti|in|${x.ip}`], (x) => ({ eid: `ti|in|${x.ip}`, type: "ti", label: `inbound from listed IP ${x.ip}`, sev: "high", ips: [x.ip], item: x })), search: false })),
-    card("Outbound TI hits / newly-registered domains", table(null, [askCol("threat-intel hit", (x) => `outbound to ${x.domain || x.ip}`), { k: "domain", t: "Domain/IP", fmt: (v, r) => (v || r.name ? domFmt(v || r.name) : esc(r.ip)) }, { k: "age_days", t: "Age (d)", num: true }, { k: "queries", t: "Queries", num: true }, { k: "sources", t: "Sources", fmt: (v) => entries(v).map(([k, n]) => ipLink(k) + " ×" + n).join("<br>") }, occCol((x) => (x.domain || x.name ? `ti|dom|${x.domain || x.name}` : `ti|out|${x.ip}`))],
-      [...(ti.ip_hits_out || []), ...(ti.domain_hits || []), ...(ti.new_domains || [])], { ...postOpen((x) => [x.domain || x.name ? `ti|dom|${x.domain || x.name}` : `ti|out|${x.ip}`], (x) => ({ eid: x.domain || x.name ? `ti|dom|${x.domain || x.name}` : `ti|out|${x.ip}`, type: "ti", label: `outbound to ${x.domain || x.name || x.ip}`, sev: "high", item: x })), search: false }))));
+    card(`Inbound hits from listed IPs (${tiIn.length})`, table(null, [askCol("threat-intel hit", (x) => `inbound from listed IP ${x.ip}`), { k: "ip", t: "Source", cls: "mono" }, { k: "feeds", t: "Feeds", fmt: (v) => esc((v || []).join(", ")) }, { k: "conns", t: "Conns", num: true }, { k: "targets", t: "Targets", fmt: (v) => entries(v).map(([k, n]) => ipLink(k) + " ×" + n).join("<br>") }, { k: "ports", t: "Ports", fmt: (v) => esc((v || []).join(",")) }, vdCol((x) => `ti|in|${x.ip}`), occCol((x) => `ti|in|${x.ip}`)], tiIn, { ...postOpen((x) => [`ti|in|${x.ip}`], (x) => ({ eid: `ti|in|${x.ip}`, type: "ti", label: `inbound from listed IP ${x.ip}`, sev: "high", ips: [x.ip], item: x })), search: false })),
+    card("Outbound TI hits / newly-registered domains", table(null, [askCol("threat-intel hit", (x) => `outbound to ${x.domain || x.ip}`), { k: "domain", t: "Domain/IP", fmt: (v, r) => (v || r.name ? domFmt(v || r.name) : esc(r.ip)) }, { k: "age_days", t: "Age (d)", num: true }, { k: "queries", t: "Queries", num: true }, { k: "sources", t: "Sources", fmt: (v) => entries(v).map(([k, n]) => ipLink(k) + " ×" + n).join("<br>") }, vdCol((x) => (x.domain || x.name ? `ti|dom|${x.domain || x.name}` : `ti|out|${x.ip}`)), occCol((x) => (x.domain || x.name ? `ti|dom|${x.domain || x.name}` : `ti|out|${x.ip}`))],
+      [...(ti.ip_hits_out || []), ...(ti.domain_hits || []), ...(ti.new_domains || [])].filter((x) => evIn(x.domain || x.name ? `ti|dom|${x.domain || x.name}` : `ti|out|${x.ip}`)), { ...postOpen((x) => [x.domain || x.name ? `ti|dom|${x.domain || x.name}` : `ti|out|${x.ip}`], (x) => ({ eid: x.domain || x.name ? `ti|dom|${x.domain || x.name}` : `ti|out|${x.ip}`, type: "ti", label: `outbound to ${x.domain || x.name || x.ip}`, sev: "high", item: x })), search: false }))));
   el.appendChild(grid("g2",
     (() => { const DT = ackSplit("dnstunnel", raw.dns_tunnel || [], "sec-dnstun"); return card(`DNS-tunnel scoring (${DT.open.length} open of ${(raw.dns_tunnel || []).length})${DT.toggle}`, table(null, [ackCol("dnstunnel", (x) => `DNS tunnel score: ${x.domain}`), askCol("DNS-tunnel candidate", (x) => x.domain), pivCol("DNS-tunnel domain"), { k: "domain", t: "Domain", fmt: domFmt }, { k: "score", t: "Score", num: true, bar: true }, { k: "queries", t: "Queries", num: true }, { k: "unique_subdomains", t: "Uniq subs", num: true }, { k: "entropy", t: "Entropy", num: true }, { k: "nxdomain", t: "NX", num: true }, { k: "sources", t: "Sources", fmt: (v) => entries(v).map(([k, n]) => ipLink(k) + " ×" + n).join("<br>") }], DT.show, { sort: "score", rowClass: ackRowCls("dnstunnel") })); })(),
     card("Malicious JA3 / internal scans / detections", `<h3>Malicious JA3</h3>` + ((raw.tls?.malicious_ja3 || []).map((m) => `<div class="small"><span class="mono">${esc(m.ja3)}</span> — ${esc(m.malware)} ×${fn(m.count)} from ${entries(m.sources).map(([k]) => ipLink(k)).join(", ")} → ${esc((m.servers || []).join(", "))}</div>`).join("") || '<div class="empty">none</div>') +
       `<h3>Internal scans</h3>` + ((raw.internal?.scans || []).map((s) => `<div class="small">${ipLink(s.src)}: ${fn(s.failed_conns)} failed conns to ${s.hosts} hosts / ${s.ports} ports (top ${esc((s.top_ports || []).join(", "))})</div>`).join("") || '<div class="empty">none</div>') +
-      `<h3>SO detections</h3>` + ((raw.detections || []).map((d) => `<div class="small">${ft(d.time)} ${esc(d.rule)} ${esc(d.host || "")} ${esc(d.message || "")}</div>`).join("") || '<div class="empty">none</div>'))));
+      `<h3>SO detections</h3>` + ((raw.detections || []).filter((d) => happenedInRange(d.time, d.time)).map((d) => `<div class="small">${ft(d.time)} ${esc(d.rule)} ${esc(d.host || "")} ${esc(d.message || "")}</div>`).join("") || '<div class="empty">none</div>'))));
   el.appendChild(grid("g3",
     card("Zeek notices", table(null, [{ k: "note", t: "Notice" }, { k: "count", t: "Count", num: true, fmt: fn }], raw.notices || [], { search: false })),
     card("Zeek weird", table(null, [{ k: "name", t: "Name" }, { k: "count", t: "Count", num: true, bar: true, fmt: fn }, { k: "src", t: "Top sources", fmt: (v) => sortDesc(v).slice(0, 3).map(([k, n]) => ipLink(k) + " ×" + fn(n)).join("<br>") }], raw.weird || [], { filter: true, sort: "count", short: true })),
-    card(`Files (${(raw.files?.files || []).length}, PE: ${fn(raw.files?.pe_count)})`, table(null, [{ k: "time", t: "Time", fmt: ft }, { k: "mime", t: "MIME", cls: "small" }, { k: "receiver", t: "Receiver", fmt: (v) => ipLink(v) }, { k: "host", t: "Host", cls: "small" }, { k: "size", t: "Size", num: true, fmt: fb }, { k: "mhr_detect_pct", t: "MHR%", num: true }], raw.files?.files || [], { short: true }))));
-  el.appendChild(card(`Software inventory from traffic (${(raw.files?.software || []).length})`, table(null, [{ k: "ip", t: "Device", fmt: (v) => ipLink(v) }, { k: "name", t: "Name" }, { k: "version", t: "Version" }, { k: "type", t: "Type", cls: "small" }, { k: "unparsed", t: "Raw", cls: "mono small" }], raw.files?.software || [], { sort: "ip", dir: 1 })));
+    card(`Files (${(raw.files?.files || []).filter((f) => happenedInRange(f.time, f.time)).length}, PE: ${fn(raw.files?.pe_count)})`, table(null, [{ k: "time", t: "Time", fmt: ft }, { k: "mime", t: "MIME", cls: "small" }, { k: "receiver", t: "Receiver", fmt: (v) => ipLink(v) }, { k: "host", t: "Host", cls: "small" }, { k: "size", t: "Size", num: true, fmt: fb }, { k: "mhr_detect_pct", t: "MHR%", num: true }], (raw.files?.files || []).filter((f) => happenedInRange(f.time, f.time)), { short: true }))));
+  const swIn = (raw.files?.software || []).filter((x) => happenedInRange(x.first, x.last, true));  // older ranges carried a 24 h list with no times
+  el.appendChild(card(`Software inventory from traffic (${swIn.length})`, swIn.length ? table(null, [{ k: "ip", t: "Device", fmt: (v) => ipLink(v) }, { k: "name", t: "Name" }, { k: "version", t: "Version" }, { k: "type", t: "Type", cls: "small" }, { k: "unparsed", t: "Raw", cls: "mono small" }, { k: "last", t: "Seen", fmt: (v, x) => (x.first && x.first !== v ? `${ft(x.first)} – ${ft(v)}` : ft(v)), sort: (x) => -(Date.parse(x.last) || 0) }], swIn, { sort: "ip", dir: 1 }) : `<div class="empty">No software seen on the wire in this time range.</div>`));
 };
 
 /* ----- Traffic ----- */
@@ -1459,7 +1531,7 @@ V.traffic = (el) => {
 /* ----- DNS & TLS ----- */
 V.dns = (el) => {
   const raw = S.snap.raw, devs = raw.devices || {};
-  el.innerHTML = `<h1>DNS, TLS and IPs</h1><div class="dti-jump"><a href="#" data-jump="dns-section">DNS</a><a href="#" data-jump="tls-section">TLS &amp; certificates</a><a href="#" data-jump="notes-section">Notes on IPs, domains &amp; certificates</a></div><span id="dns-section"></span>`;
+  el.innerHTML = `<h1>Network artifacts</h1><div class="dti-jump"><a href="#" data-jump="dns-section">DNS</a><a href="#" data-jump="tls-section">TLS &amp; certificates</a><a href="#" data-jump="notes-section">Notes on IPs, domains &amp; certificates</a><a href="#" data-jump="ports-section">Ports</a></div><span id="dns-section"></span>`;
   el.querySelectorAll("[data-jump]").forEach((a) => a.onclick = (e) => { e.preventDefault(); document.getElementById(a.dataset.jump)?.scrollIntoView({ behavior: "smooth" }); });
   const agg = (f) => { const o = {}; for (const d of Object.values(devs)) for (const [k, v] of entries(d.dns?.[f])) o[k] = (o[k] || 0) + v; return o; };
   const dom = agg("top_domains"), nx = agg("nx_domains"), qt = agg("qtypes"), res = agg("resolvers"), tld = agg("tlds");
@@ -1540,7 +1612,7 @@ function gatewaySecurity(el) {
   el.appendChild(secHead("gateway-security", "Gateway security (UniFi)", "IPS configuration, security events, admin sign-ins and config changes on the gateway."));
   el.insertAdjacentHTML("beforeend", kpis([["Security events", fn(ev.counts?.SECURITY)], ["Admin logins", (U.admin?.logins || []).length], ["Config changes", (U.admin?.changes || []).length], ["IPS mode", esc(st.ips_mode ?? "?")]]));
   const evrows = [...(ev.high_severity || []), ...(ev.threats || []), ...(ev.devices || []), ...(U.threats_30d || []).map((t) => ({ ...t, key: "30d" }))];
-  const seen = new Set(); const uniq = evrows.filter((e) => { const k = e.time + e.message; if (seen.has(k)) return false; seen.add(k); return true; });
+  const seen = new Set(); const uniq = evrows.filter((e) => { const k = e.time + e.message; if (!inRangeT(e.time) || seen.has(k)) return false; seen.add(k); return true; });  // only what happened in the time range
   const grps = gwGroups(uniq), GE = ackSplit("gwg", grps, "gw-events");
   el.appendChild(grid("g2",
     card("Gateway protection settings", `<div class="idgrid"><span class="k">IPS mode</span><span>${esc(st.ips_mode)}</span><span class="k">Categories</span><span>${esc(st.categories)}</span><span class="k">Protected nets</span><span>${esc((st.protected_networks || []).join(", "))}</span>
@@ -1548,12 +1620,12 @@ function gatewaySecurity(el) {
       <span class="k">Endpoint scanning</span><span>${esc(st.endpoint_scanning)}</span><span class="k">DPI</span><span>${esc(st.dpi)}</span></div>`),
     card(`Gateway events (${GE.open.length} open of ${grps.length}, ${fn(uniq.length)} occurrences)${GE.toggle}`, GE.show.length ? table(null, [gwgAckCol(), { k: "_piv", t: "", cls: "askcell", fmt: (v, x) => pivBtn("gateway", x) },
       { k: "severity", t: "Severity", fmt: badge, sort: (x) => `${sevRank(x.severity)} ${String(1e9 - x.count).padStart(10, "0")}` }, { k: "key", t: "Type", cls: "small" }, { k: "message", t: "Message", fmt: linkifyIps },
-      { k: "count", t: "Count", num: true, bar: true, fmt: fn }, { k: "last", t: "Occurred", fmt: (v, x) => (x.first && x.first !== v ? `${ft(x.first)} – ${ft(v)}` : ft(v)), sort: (x) => -(Date.parse(x.last) || 0) }],
+      { k: "count", t: "Count", num: true, bar: true, fmt: fn }, { k: "last", t: "Occurred", sortT: "Occurred (newest first)", fmt: (v, x) => (x.first && x.first !== v ? `${ft(x.first)} – ${ft(v)}` : ft(v)), sort: (x) => -(Date.parse(x.last) || 0) }],
       GE.show, { ...postOpen((x) => x.members.slice(-12).map(gwId).reverse(), (x) => ({ eid: gwId(x), type: "gw", label: `${x.key || "event"}: ${x.message || ""}`, sev: x.severity, item: x })), filter: true, sort: "severity", dir: 1, rowClass: ackRowCls("gwg"), evId: (x) => gwId(x) })
       : `<div class="empty">All gateway events checked off.</div>`)));
   el.appendChild(grid("g2",
-    card("Gateway admin logins", table(null, [{ k: "time", t: "Time", fmt: ft }, { k: "admin", t: "Admin" }, { k: "ip", t: "From", cls: "mono" }, { k: "platform", t: "Platform" }, { k: "unexpected_source", t: "Unexpected", fmt: (v) => (v ? badge("high") : "") }], U.admin?.logins || [], { sort: "time", short: true })),
-    card("Gateway config changes", table(null, [{ k: "time", t: "Time", fmt: ft }, { k: "actor", t: "Actor" }, { k: "section", t: "Section", cls: "small" }, { k: "object", t: "Object" }, { k: "operation", t: "Op" }], U.admin?.changes || [], { sort: "time", short: true }))));
+    card("Gateway admin logins", table(null, [{ k: "time", t: "Time", fmt: ft }, { k: "admin", t: "Admin" }, { k: "ip", t: "From", cls: "mono" }, { k: "platform", t: "Platform" }, { k: "unexpected_source", t: "Unexpected", fmt: (v) => (v ? badge("high") : "") }], (U.admin?.logins || []).filter((x) => inRangeT(x.time)), { sort: "time", short: true })),
+    card("Gateway config changes", table(null, [{ k: "time", t: "Time", fmt: ft }, { k: "actor", t: "Actor" }, { k: "section", t: "Section", cls: "small" }, { k: "object", t: "Object" }, { k: "operation", t: "Op" }], (U.admin?.changes || []).filter((x) => inRangeT(x.time)), { sort: "time", short: true }))));
 }
 function gatewayClients(el) {
   const U = S.snap.raw.unifi; if (!U) return; const ni = U.clients?.not_in_inventory || [], fs = U.clients?.first_seen_in_window || [];
@@ -1593,6 +1665,7 @@ V.attack = async (el, arg) => {
     { k: "who", t: "Host / source", fmt: (v) => linkifyIps(v || "") },
     { k: "severity", t: "Sev", fmt: (v) => (v ? badge(v) : "") },
     { k: "count", t: "Count", num: true },
+    { k: "last", t: "Last seen", fmt: ft },
     { k: "why", t: "Why this technique", cls: "small" }], rows, { sort: "relation", dir: 1 })));
   if (M.unmapped.length) el.appendChild(card(`Not mapped (${M.unmapped.length}) <span class="muted small">— add a rule in netmon/mitre.py if these should map</span>`, table(null, [{ k: "source", t: "Source" }, { k: "ref", t: "Kind", cls: "mono small" }, { k: "title", t: "Item" }], M.unmapped, { short: true })));
 };
@@ -1774,7 +1847,7 @@ async function loadSnap(id) {
   // trend charts: the baseline records inside the range when there are at least two, else all of them
   const rs = Date.parse(S.range.start), re = Date.parse(S.range.end) + 6e5, inR = hist.filter((h) => { const t = Date.parse(h.generated); return t >= rs && t <= re; });
   S.hist = inR.length >= 2 ? inR : hist; S.histInRange = inR.length >= 2;
-  window.rangeLabel?.();
+  window.rangeLabel?.(); window.oePaintCount?.();  // Open events badge: the new time range's count
   const ic = $("#issueCount"); const nrec = (iss?.open || []).filter((x) => x.recurring).length;
   if (ic) { ic.textContent = nrec; ic.style.display = nrec ? "" : "none"; } _hnbi = null; window.sectionsBuildIndex ? window.sectionsBuildIndex() : buildIndex();
   $("#foot").textContent = `time range ${new Date(S.range.start).toLocaleString()} – ${new Date(S.range.end).toLocaleString()} (collected for this range)`;
@@ -1839,7 +1912,10 @@ window.synSplashDone = () => { const s = document.getElementById("synSplash"); i
 { const m = document.getElementById("main"), t0 = Date.now(), done = () => setTimeout(window.synSplashDone, Math.max(0, 500 - (Date.now() - t0)));
   if (m) { const ob = new MutationObserver(() => { if (m.querySelector(".card, table, canvas, .empty")) { ob.disconnect(); done(); } }); ob.observe(m, { childList: true, subtree: true }); }
   setTimeout(window.synSplashDone, 15000); }
-init().catch((e) => ($("#main").innerHTML = `<div class="card"><h2>Failed to load</h2><pre>${esc(e.stack || e)}</pre></div>`)).finally(() => setTimeout(window.synSplashDone, 300));
+// Wait for every page script (aireview.js etc. load after app.js) before routing: on a slow server /api/me can answer
+// before the later scripts have run, and a direct load of #/aireview then fell back to Overview ("Render error ... 'raw'").
+const scriptsReady = document.readyState === "loading" ? new Promise((res) => document.addEventListener("DOMContentLoaded", res, { once: true })) : Promise.resolve();
+scriptsReady.then(init).catch((e) => ($("#main").innerHTML = `<div class="card"><h2>Failed to load</h2><pre>${esc(e.stack || e)}</pre></div>`)).finally(() => setTimeout(window.synSplashDone, 300));
 
 /* ---------- suppress segmentation violations by IP address and ports ---------- */
 // close a modal by tapping its backdrop: only when the press both starts and ends on the backdrop, so a tap on a

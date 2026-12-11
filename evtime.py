@@ -208,9 +208,6 @@ def _hostf(key, text=""):
         return [(AUTH, [H, term("source.ip", a2), term("event.outcome", "failure")]), (AUTH, [H, term("source.ip", a2)])] if _IP.fullmatch(a2) else [(AUTH, [H, term("event.outcome", "failure")])]
     if typ in ("sudo-err", "sudo-susp"):
         return [(AUTH, [H, term("user.name", a2)])] if a2 else [(AUTH, [H])]
-    if typ == "acct":
-        m = re.search(r"user '([^']+)'", a2)
-        return [(AUTH, [H, term("user.name", m.group(1))])] if m else []
     if typ == "exec-mhr":
         return [(PROC, [H, term("process.hash.sha256", a2)])]
     if typ == "defend":

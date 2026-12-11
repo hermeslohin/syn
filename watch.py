@@ -3,7 +3,7 @@
 prints nothing when there is nothing new. Read-only ES queries.
 
 Checks over the last WINDOW minutes:
-  1. Suricata severity-1 alerts, or malware/C2/exploit categories, not on the known-benign list
+  1. Suricata severity-1 alerts, or malware/C2/exploit categories, unless pinned notes mark the signature benign on its sources
   2. New device: DHCP MAC or active internal IP never seen in the device registry (store.py) or the DHCP inventory
   3. New Internet-facing port: answered inbound conn from the Internet on a port the device has never served
   4. Threat-intel hit: DNS name / SNI or outbound conn matching abuse.ch / Spamhaus feeds (cached by the nightly run)
@@ -46,11 +46,14 @@ def load(p, default):
     return default if v is None else v
 
 
-benign = load(os.path.join(NM, "known_benign.json"), {})
 registry = store.registry_load()
 inv, _ = inventory()
 names = {v["ip"]: v["name"] for v in inv.values()}
-names.update(benign.get("names", {}))
+try:
+    import benignsig
+    names.update(benignsig.labels())  # IP labels: pinned role notes on an IP (replaced Known benign > names)
+except Exception as _e:  # noqa: BLE001 - names are decoration
+    print(f"(ip labels: {_e})", file=sys.stderr)
 nm = lambda ip: f"{names.get(ip, ip)} ({ip})" if names.get(ip) else ip
 alerts = []
 EVENT_TS = {}  # alert key -> epoch the event happened (Elasticsearch @timestamp), when the check knows it
@@ -84,8 +87,20 @@ def alert(key, text, at=None, kind=None, ip=None, mac=None):
         EVENT_TS.setdefault(key, float(at))
 
 
-def is_benign_sig(sig):
-    return any(k.lower() in sig.lower() for k in benign.get("signatures", {}))
+def is_benign_sig(sig, srcs=()):
+    """Every source of the signature is covered by a pinned benign note (benignsig; replaced Known benign > signatures)."""
+    global _BRULES
+    import benignsig
+    if _BRULES is None:  # read once per watcher run
+        try:
+            _BRULES = benignsig.rules(ttl=0)
+        except Exception as e:  # noqa: BLE001 - no notes store: nothing is muted
+            print(f"(benign signature notes: {e})", file=sys.stderr)
+            _BRULES = []
+    return benignsig.all_benign(sig, srcs, _BRULES)
+
+
+_BRULES = None
 
 
 # 1. IDS (streamchecks.py: the stream runs the same check every few seconds; the shared key makes the mute drop the twin)
@@ -246,9 +261,11 @@ r = q("logs-zeek-so", {"size": 0, "query": {"bool": {"filter": [H, ds("zeek.dns"
                                                                   {"wildcard": {"dns.highest_registered_domain": "*local*"}}]}},
                        "aggs": {"d": {"terms": {"field": "dns.highest_registered_domain", "size": 10, "order": {"u": "desc"}},
                                       "aggs": {"u": {"cardinality": {"field": "dns.subdomain"}}, "al": {"avg": {"field": "dns.subdomain_length"}},
-                                               "s": {"terms": {"field": "source.ip", "size": 2}}}}}})
+                                               "s": {"terms": {"field": "source.ip", "size": 10}}}}}})
+import benignsig  # noqa: E402
+_DRULES = benignsig.rules(ttl=0, kind="dns")
 for b in buckets(r["aggregations"]["d"]):
-    if b["u"]["value"] < 150 or b["key"] in set(benign.get("dns_domains", [])):
+    if b["u"]["value"] < 150 or benignsig.dom_all_benign(b["key"], [x["key"] for x in buckets(b["s"])], _DRULES):  # cleared for every source
         continue
     s = q("logs-zeek-so", {"size": 100, "_source": ["dns.subdomain"], "query": {"bool": {"filter": [
         H, ds("zeek.dns"), {"term": {"dns.highest_registered_domain": b["key"]}}]}}})

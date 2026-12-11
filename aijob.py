@@ -155,8 +155,20 @@ class Job:
         except Exception as e:
             print(f"es log failed: {e}", file=sys.stderr)
 
+    @staticmethod
+    def known_benign():
+        """What people pinned as benign / labelled (benignsig.py; replaced the known_benign settings document)."""
+        try:
+            import benignsig
+            rs = lambda kind: [{"what": r.sig, "where": r.label or r.subject if r.ips is not None else "every device", "why": r.reason[:200]}  # noqa: E731
+                               for r in benignsig.rules(kind=kind)]
+            return {"signatures": rs("sig"), "beacon_domains": rs("beacon"), "dns_domains": rs("dns"), "ip_labels": benignsig.labels(),
+                    "crown_jewels": benignsig.flags("crown_jewel"), "honeypots": benignsig.flags("honeypot"), "game_ports": benignsig.flags("game")}
+        except Exception as e:  # noqa: BLE001 - context only
+            return {"error": str(e)[:200]}
+
     def files(self):
-        return {"snapshot": self.raw, "analysis": self.ana, "known_benign": jload(os.path.join(NM, "known_benign.json"), {}),
+        return {"snapshot": self.raw, "analysis": self.ana, "known_benign": self.known_benign(),
                 "policy": jload(os.path.join(NM, "policy.json"), {})}
 
     def t_read(self, a):

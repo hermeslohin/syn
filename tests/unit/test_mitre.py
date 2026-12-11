@@ -119,5 +119,20 @@ class LookupTest(unittest.TestCase):
         self.assertEqual(mitre._norm_ids([" T1110.001 ", "TA0001", "T12", "x", "T1059"]), ["T1110.001", "T1059"])
 
 
+class LastSeenTest(unittest.TestCase):
+    """Mapped items carry a Last seen time from their source (ATT&CK page sort)."""
+
+    def test_items_carry_last_seen(self):
+        """IDS rule metadata, baseline findings and fix-list issues pass their latest time through; none gives "".
+        REQ: MIT-01"""
+        snap = {"mitre_ids": {"ids": [{"technique": "T1046", "count": 3, "tactics": [], "min_severity": 2, "signatures": {"ET SCAN x": 3},
+                                       "src": [], "dst": [], "last": "2026-12-08T21:00:00.000Z"}], "detections": [], "defend": []}}
+        m = mitre.map_all(snap, {"findings": []}, None, {"open": []}, {})
+        self.assertEqual([i["last"] for i in m["items"] if i["source"] == "ids"], ["2026-12-08T21:00:00.000Z"])
+        snap["mitre_ids"]["ids"][0].pop("last")
+        m = mitre.map_all(snap, None, None, None, {})
+        self.assertEqual([i["last"] for i in m["items"] if i["source"] == "ids"], [""])
+
+
 if __name__ == "__main__":
     unittest.main()

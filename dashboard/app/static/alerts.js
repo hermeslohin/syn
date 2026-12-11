@@ -101,7 +101,7 @@
   const revOf = (a) => a.review || X().classes?.[a.eid];
   const vChip = (a) => a.verdict === "pending" ? vdT(a.eid, pendBadge(X().classes?.[a.eid] || { pending: {} }))
     : a.verdict === "unreviewed" || !a.verdict ? (X().classes?.[a.eid]?.label === "unreviewed" ? vdT(a.eid, unrevBadge(X().classes[a.eid])) : `<span class="muted small" title="No verdict yet from a person or the event reviewer">not reviewed</span>`)
-    : `${vdT(a.eid, `<span class="note-v v-${esc(a.verdict)}" title="${esc(VSRC[a.vsrc] || "")}">${a.vsrc === "person" ? "👤 " : ""}${esc(a.verdict)}</span>`)}${a.vsrc === "ai" ? ` <span class="small muted">AI${revOf(a)?.confidence ? " " + Math.round(revOf(a).confidence * 100) + "%" : ""}</span>` : a.vsrc === "model" ? ` <span class="small muted">model</span>` : ""}`;
+    : `${vdT(a.eid, `<span class="note-v v-${esc(a.verdict)}" title="${esc(VSRC[a.vsrc] || "")}">${a.vsrc === "person" ? "👤 " : ""}${esc(a.verdict)}</span>`)}${revOf(a)?.reuse && typeof recycleBadge === "function" ? recycleBadge(revOf(a).reuse) : ""}${a.vsrc === "ai" ? ` <span class="small muted">AI${revOf(a)?.confidence ? " " + Math.round(revOf(a).confidence * 100) + "%" : ""}</span>` : a.vsrc === "model" ? ` <span class="small muted">model</span>` : ""}`;
   // the inline detail under a clicked alert (no modal): one flat panel - the event reviewer's verdict and paragraph with its
   // cited pages, then (admin / defender) the research note, people's notes and notes on the alert's artifacts, and the hosts
   const ADV_ORD = ["no_action", "watch", "update", "password", "stop_site", "stop_app", "stop_device"];
@@ -111,7 +111,7 @@
     if (!c || c.label === "unreviewed" || !r || /^Decision model:/.test(r))
       return `<div class="al-x-rev"><div class="al-x-h">🤖 Event reviewer <span class="muted small">${c?.label === "unreviewed" ? "not reviewed" : r ? "decision model only" : "not reviewed yet"}</span></div></div>`;
     const fl = typeof aiFlare === "function" ? aiFlare({ model: String(c.model || "").split(" + ").pop(), via: "event reviewer", at: c.at ? new Date(c.at * 1000).toISOString() : "" }) : "";
-    return `<div class="al-x-rev"><div class="al-x-h">🤖 Event reviewer ${c.label ? vdT(a.eid, `<span class="note-v v-${vClass(c.label)}">${esc(c.label)}</span>`) : ""}${c.confidence ? ` <span class="small muted">${Math.round(c.confidence * 100)}%</span>` : ""} ${fl}</div>
+    return `<div class="al-x-rev"><div class="al-x-h">🤖 Event reviewer ${c.label ? vdT(a.eid, `<span class="note-v v-${vClass(c.label)}">${esc(c.label)}</span>`) : ""}${c.reuse && typeof recycleBadge === "function" ? recycleBadge(c.reuse) : ""}${c.confidence ? ` <span class="small muted">${Math.round(c.confidence * 100)}%</span>` : ""} ${fl}</div>
       <p class="al-x-p">${U.reasonHtml ? U.reasonHtml(r, c.sources) : esc(r)}</p>${U.sourcesHtml ? U.sourcesHtml(c.sources) : ""}${U.iocsHtml ? U.iocsHtml(c.iocs, c.sources) : ""}</div>`; };
   // the analyst's advice for the device owner (advice.py): a separate verdict in plain language - what to do
   const advOf = (a) => a.advice || X().advice?.[a.eid];
@@ -231,7 +231,7 @@
     const tog = A.mode === "some" && rich ? `<a href="javascript:void 0" id="fTog" class="ack-toggle small">${filt ? `show all ${A.list.length}` : "only my devices"}</a>` : "";
     const ac = card(`${filt ? "Alerts for my devices" : "Recent alerts"} (${rows.length}${A.unread ? `, ${A.unread} new` : ""}) ${tog}${clTog} ${A.unread ? `<button id="markRead" class="ack-toggle">Mark all read</button>` : ""}`,
       rows.length ? table(null, [
-        ...(rich ? [askCol("alert", (x) => x.text)] : []), { k: "_t", t: "When", fmt: (v) => esc(new Date(v * 1000).toLocaleString()), sort: (x) => x.ts },
+        ...(rich ? [askCol("alert", (x) => x.text)] : []), { k: "_t", t: "When", sortT: "Time", sortDesc: true, fmt: (v) => esc(new Date(v * 1000).toLocaleString()), sort: (x) => x.ts },
         { k: "severity", t: "Level", fmt: (v) => `<span class="badge ${v === "investigate" ? "sev-high" : "sev-medium"}">${esc(v)}</span>` },
         ...(hasV && rich ? rcCols().slice(0, 1) : []),
         ...(hasV ? [{ k: "_adv", t: "What to do", fmt: (v, a) => advCell(a), sort: (a) => ADV_ORD.indexOf(advOf(a)?.action) }] : []),

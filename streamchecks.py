@@ -53,20 +53,20 @@ def _mitre_tags(ids):
         return ""
 
 
-def ids(q, R, alert, benign_sig=lambda s: False, nm=str):
-    """Suricata: severity 1 or a malware / C2 / exploit category, signatures not on the known-benign list."""
+def ids(q, R, alert, benign_sig=lambda s, src=(): False, nm=str):
+    """Suricata: severity 1 or a malware / C2 / exploit category, unless pinned notes mark the signature benign on its sources."""
     r = q("logs-suricata.alerts-so", {"size": 0, "query": {"bool": {"filter": [R], "should": [
         {"term": {"rule.severity": 1}}, {"terms": {"rule.category": IDS_CATEGORIES}}], "minimum_should_match": 1}},
         "aggs": {"s": {"terms": {"field": "rule.name", "size": 20},
-                       "aggs": {"src": {"terms": {"field": "source.ip", "size": 2}}, "dst": {"terms": {"field": "destination.ip", "size": 2}},
+                       "aggs": {"src": {"terms": {"field": "source.ip", "size": 10}}, "dst": {"terms": {"field": "destination.ip", "size": 2}},
                                 "mt": {"terms": {"field": "rule.metadata.mitre_technique_id", "size": 2}},
                                 "t0": {"min": {"field": "@timestamp"}}, "in": {"max": {"field": "event.ingested"}}}}}})
     n = 0
     for b in _b(r["aggregations"]["s"]):
-        if benign_sig(b["key"]):
-            continue
         src = [x["key"] for x in _b(b["src"])]
         dst = [x["key"] for x in _b(b["dst"])]
+        if benign_sig(b["key"], src):  # a pinned note marks it benign on every source seen (or on every device)
+            continue
         mt = _mitre_tags([x["key"] for x in _b(b.get("mt"))])
         alert(f"ids|{b['key']}|{src[:1]}", f"**IDS:** {b['key']} x{b['doc_count']} - {', '.join(map(nm, src))} -> {', '.join(map(nm, dst))}{mt}{late_note(b)}",
               at=bucket_time(b), kind="ids", ip=(src or [None])[0])
@@ -181,6 +181,62 @@ def host_alerts(q, R, alert):
         pri = "Investigate" if v["sev"] in ("high", "critical") else "Review"
         extra = ", ".join(x for x in (f"user {v['user']}" if v["user"] else "", f"from {v['src']}" if v["src"] else "") if x)
         _host_alert(alert, key, pri, f"Security Onion detection on {host}: {rule} x{v['n']}{' (' + extra + ')' if extra else ''}"
+                                     f"{' [' + v['sev'] + ']' if v['sev'] else ''}", at=v["t0"])
+        n += 1
+    return n + elastic_rule_alerts(q, R, alert, acks)
+
+
+ELASTIC_ALERTS_IX = ".alerts-security.alerts-default"  # Kibana (Elastic Security) detection rules, default space
+
+
+def _dot(s, path):
+    """Field from an alerts-as-data document, whose _source mixes flattened ('kibana.alert.rule.name') and nested keys."""
+    parts = path.split(".")
+
+    def walk(cur, i):
+        if i == len(parts):
+            return cur
+        if not isinstance(cur, dict):
+            return None
+        for j in range(len(parts), i, -1):
+            k = ".".join(parts[i:j])
+            if k in cur:
+                v = walk(cur[k], j)
+                if v is not None:
+                    return v
+        return None
+    return walk(s, 0)
+
+
+def elastic_rule_alerts(q, R, alert, acks=None):
+    """Elastic Security (Kibana) detection-rule alerts: Linux persistence / credential-file rules on Elastic Defend file and
+    process events (they replace Syn's own sensitive-file baseline). Same key family as Security Onion detections,
+    host|detect|<host>|<rule>; high / critical = ALERT, lower = notice. Closed alerts are skipped."""
+    import hosts
+    acks = _acks() if acks is None else acks
+    try:
+        r = q(ELASTIC_ALERTS_IX, {"size": 200, "sort": [{"@timestamp": "asc"}],
+                                  "query": {"bool": {"filter": [R], "must_not": [{"term": {"kibana.alert.workflow_status": "closed"}}]}},
+                                  "_source": ["@timestamp", "kibana.alert.rule.name", "kibana.alert.severity", "kibana.alert.workflow_status",
+                                              "host.name", "user.name", "file.path", "process.executable"]})
+    except Exception:  # noqa: BLE001 - index absent until the first rule fires, or key without access: nothing to report
+        return 0
+    seen, n = {}, 0
+    for h in (r.get("hits") or {}).get("hits", []):
+        s = h.get("_source") or {}
+        rule = _dot(s, "kibana.alert.rule.name") or "Elastic rule"
+        host = hosts.hn(_dot(s, "host.name") or "?")
+        v = seen.setdefault(f"detect|{host}|{rule}", {"n": 0, "t0": _ts(s.get("@timestamp")), "sev": str(_dot(s, "kibana.alert.severity") or "").lower(),
+                                                      "user": _dot(s, "user.name"), "file": _dot(s, "file.path"), "proc": _dot(s, "process.executable")})
+        v["n"] += 1
+    for key, v in seen.items():
+        if key in acks:
+            continue
+        _, host, rule = key.split("|", 2)
+        pri = "Investigate" if v["sev"] in ("high", "critical") else "Review"
+        extra = ", ".join(x for x in (f"file {v['file']}" if v["file"] else "", f"by {v['proc']}" if v["proc"] else "",
+                                      f"user {v['user']}" if v["user"] else "") if x)
+        _host_alert(alert, key, pri, f"Elastic detection rule on {host}: {rule} x{v['n']}{' (' + extra + ')' if extra else ''}"
                                      f"{' [' + v['sev'] + ']' if v['sev'] else ''}", at=v["t0"])
         n += 1
     return n

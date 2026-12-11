@@ -31,7 +31,6 @@ _H = {  # endpoint findings (hosts.py, k8s.py); the same text is used for host a
     "exec-mhr": "A program's hash is in the Malware Hash Registry.",
     "proc": "Suspicious process behaviour (e.g. memfd_create / in-memory execution, odd parent).",
     "file": "A sensitive file changed (passwd, sudoers, SSH keys, cron, systemd units...).",
-    "acct": "A local account was added, removed or changed.",
     "login-new": "First-seen login: this user logged in to this host for the first time.",
     "login-src": "Login from an unexpected source address.",
     "authfail": "Repeated authentication failures.",

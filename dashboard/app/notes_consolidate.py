@@ -175,11 +175,11 @@ def _meta(k, v=None):
 
 
 def editable(n):
-    return n.get("author") == "ai" and not n.get("status") and not str(n.get("text") or "").startswith("[profile:")
+    return n.get("author") == "ai" and not n.get("status") and not n.get("pinned") and not str(n.get("text") or "").startswith("[profile:")  # pinned = kept as written
 
 
 def _rows(c, subject):
-    cols = ("id", "subject", "label", "category", "text", "author", "model", "via", "updated", "status")
+    cols = ("id", "subject", "label", "category", "text", "author", "model", "via", "updated", "status", "pinned")
     return [dict(zip(cols, r)) for r in c.execute(f"SELECT {','.join(cols)} FROM host_notes WHERE subject=? ORDER BY category, id", (subject,))]
 
 
@@ -308,8 +308,8 @@ def _apply(c, groups, by_id, model, dry, stats=None):
     stats = {} if stats is None else stats
     now = time.time()
     for g in groups:
-        live = [r for r in (c.execute("SELECT id, text, updated, status, author FROM host_notes WHERE id=?", (i,)).fetchone() for i in g["from"]) if r]
-        if len(live) != len(g["from"]) or any(r[3] or r[4] != "ai" or abs((r[2] or 0) - (by_id[r[0]]["updated"] or 0)) > 1e-3 for r in live):
+        live = [r for r in (c.execute("SELECT id, text, updated, status, author, pinned FROM host_notes WHERE id=?", (i,)).fetchone() for i in g["from"]) if r]
+        if len(live) != len(g["from"]) or any(r[3] or r[4] != "ai" or r[5] or abs((r[2] or 0) - (by_id[r[0]]["updated"] or 0)) > 1e-3 for r in live):
             continue  # changed / reviewed / deleted since we read it
         if unrelated([r[1] for r in live], own_keys(by_id[g["from"][0]]["subject"])):  # notes about different artifacts are never merged
             stats["unrelated"] = stats.get("unrelated", 0) + 1
@@ -439,11 +439,11 @@ def consolidate_subject(subject, target, dry=False, log=None):
 # ---------------------------------------------------------------- a run
 def _todo(full=False, only=None):
     with _db() as c:
-        rows = c.execute("SELECT subject, id, updated, author, status, text FROM host_notes").fetchall()
+        rows = c.execute("SELECT subject, id, updated, author, status, text, pinned FROM host_notes").fetchall()
         done = dict(c.execute("SELECT subject, sig FROM consolidate_subjects").fetchall())
     per = {}
-    for s, i, u, a, st, t in rows:
-        per.setdefault(s, []).append({"id": i, "updated": u, "author": a, "status": st, "text": t})
+    for s, i, u, a, st, t, pn in rows:
+        per.setdefault(s, []).append({"id": i, "updated": u, "author": a, "status": st, "text": t, "pinned": pn})
     out = []
     for s, ns in per.items():
         if only and s != only:
@@ -534,7 +534,7 @@ def view():
         cols = ("started", "ended", "trigger", "by", "model", "subjects", "changed", "notes_before", "notes_after", "merged", "rewritten", "failed", "rejected", "error")
         runs = [dict(zip(cols, r)) for r in c.execute(f"SELECT {','.join(cols)} FROM consolidate_runs ORDER BY id DESC LIMIT 10")]
         tot = c.execute("SELECT count(*), count(DISTINCT subject) FROM host_notes").fetchone()
-        ai = sum(1 for r in c.execute("SELECT author, status, text FROM host_notes") if editable({"author": r[0], "status": r[1], "text": r[2]}))
+        ai = sum(1 for r in c.execute("SELECT author, status, text, pinned FROM host_notes") if editable({"author": r[0], "status": r[1], "text": r[2], "pinned": r[3]}))
     try:
         model = corr_llm.config()["correlation"]
     except Exception:  # noqa: BLE001

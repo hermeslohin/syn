@@ -39,6 +39,13 @@ Record durable facts about devices as host_notes so later runs and the chat do n
 device is and does, what is normal for it and why, decisions about recurring behaviour, weaknesses, things to watch.
 Never per-run numbers. Update an existing AI note (pass its id) instead of adding a near-duplicate; never edit or delete
 notes whose author starts with `user:`. host_notes_delete: ids of AI notes that are now wrong.
+Optional on a host_note: `pin` = one sentence why the fact should be kept for good (a stable role or a long-standing
+benign pattern, verified in the data). A person reviews it on Security > Pinned notes; once accepted it never expires
+and is never merged. Propose rarely. `benign_sig` = an IDS signature name (or part of it) this device generates
+harmlessly; it mutes that signature for this device ONLY after a person accepts the pinned note. Never use it to hide
+an alert you have not explained, and never on a note about a whole domain or network range. `benign_beacon` /
+`benign_dns` = a domain whose regular check-ins / high-volume random-looking lookups this device makes harmlessly; same
+rules (one device, verified, only counts once a person accepts the pin).
 
 External (public) IPs: items carry `internet_notes` ({ip: [...]}) - what is already known about those addresses; weigh them
 when deciding benign / expected. When you learn something durable about an external IP (owner / ASN, what service it is, why

@@ -784,7 +784,8 @@ def internal_traffic(hours=24):
                                                           "size": 5000},
                                           "aggs": {"ok": {"filter": {"bool": {"must_not": [{"terms": {"connection.state": FAILED}}]}}},
                                                    "svc": {"terms": {"field": "network.protocol", "size": 1}},
-                                                   "b": {"sum": {"field": "network.bytes"}}}},
+                                                   "b": {"sum": {"field": "network.bytes"}},
+                                                   "last": {"max": {"field": "@timestamp"}}}},
                                     # scanning: failed attempts per source
                                     "scan": {"filter": {"terms": {"connection.state": FAILED}},
                                              "aggs": {"s": {"terms": {"field": "source.ip", "size": 300},
@@ -798,6 +799,7 @@ def internal_traffic(hours=24):
             continue
         flows.append({"src": src, "dst": dst, "port": int(port), "proto": tr, "conns": b["doc_count"],
                       "answered": b["ok"]["doc_count"], "bytes": b["b"]["value"],
+                      "last": (b.get("last") or {}).get("value_as_string") or "",
                       "service": (buckets(b["svc"]) or [{"key": ""}])[0]["key"],
                       "src_zone": zone_of(src, pol), "dst_zone": zone_of(dst, pol)})
     scans = []
@@ -1203,8 +1205,10 @@ def files_software(hours=24):
         if k not in seen:
             seen.add(k)
             uniq.append(f)
-    r = q("logs-zeek-so", {"size": 500, "_source": ["source.ip", "software"],
-                           "query": {"bool": {"filter": [rng(max(hours, 24)), ds("zeek.software")]}}})
+    # software seen on the wire IN THIS WINDOW only (Posture lists only what happened in the time range; it used to be
+    # widened to 24 h, so a 1 h range showed a day of software and its outdated-software findings)
+    r = q("logs-zeek-so", {"size": 1000, "sort": [{"@timestamp": "asc"}], "_source": ["@timestamp", "source.ip", "software"],
+                           "query": {"bool": {"filter": [R, ds("zeek.software")]}}})
     sw = {}
     for h in r["hits"]["hits"]:
         s = h["_source"]
@@ -1212,9 +1216,11 @@ def files_software(hours=24):
         ip = (s.get("source") or {}).get("ip")
         v = so.get("version") or {}
         key = (ip, so.get("name"))
+        t = s.get("@timestamp") or ""
+        first = (sw.get(key) or {}).get("first") or t
         sw[key] = {"ip": ip, "name": so.get("name"), "type": so.get("type"),
                    "version": ".".join(str(v[k]) for k in ("major", "minor", "minor2") if v.get(k) is not None),
-                   "unparsed": (v.get("unparsed") or "")[:90]}
+                   "unparsed": (v.get("unparsed") or "")[:90], "first": first, "last": t}
     r = q("logs-zeek-so", {"size": 0, "query": {"bool": {"filter": [R, ds("zeek.pe")]}}, "aggs": {"n": {"value_count": {"field": "@timestamp"}}}})
     return {"files": uniq, "software": list(sw.values()), "pe_count": r["aggregations"]["n"]["value"]}
 

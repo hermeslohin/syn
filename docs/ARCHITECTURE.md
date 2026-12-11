@@ -56,7 +56,7 @@ decision model; the event reviewer's local URL may also be a LAN address. Every 
 
 | Component | Required? | Interface / requirement |
 |---|---|---|
-| **Elasticsearch** 8.x with network-security data (Security Onion 2.4 or any stack with Suricata, Zeek and Elastic Agent data streams) | yes | REST `_search` with a **read-only API key** (`read` + `view_index_metadata` on `logs-*`); a second key with `create_doc` + `read` on `logs-syn` for the audit log |
+| **Elasticsearch** 8.x with network-security data (Security Onion 2.4 or any stack with Suricata, Zeek and Elastic Agent data streams) | yes | REST `_search` with a **read-only API key** (`read` + `view_index_metadata` on `logs-*` and `.alerts-security.alerts-default`); a second key with `create_doc` + `read` on `logs-syn` for the audit log |
 | **Network sensor** (IDS + network metadata) | yes | Suricata EVE alerts and Zeek logs (conn, dns, tls, files...) shipped to Elasticsearch |
 | **Endpoint agent** | recommended | Elastic Agent (Elastic Defend, osquery) enrolled through Fleet, writing to the same Elasticsearch |
 | **Gateway telemetry** | optional | UniFi Site Manager API key (read-only); other gateways can be covered through their logs in Elasticsearch |
@@ -194,7 +194,7 @@ job and event research.
 | `netmon.db` (SQLite, WAL) | `dashboard/state/` | devices, baselines, history, served ports, alerts, acks, suppress rules, push subscriptions, security findings, `cfg` (site settings), `docs` (JSON documents: snapshots, ranges, job state, users) |
 | `corr_llm.db` | `dashboard/state/` | link verdicts, decision-model answers, event classes, Elasticsearch look-ups |
 | `enrich.db` | `dashboard/state/` | event notes: research results and notes copied by the review job, research queue |
-| `kb.db` | `dashboard/state/` | host notes: what AI runs and people have learned about each device (role, normal behaviour, decisions) |
+| `kb.db` | `dashboard/state/` | host notes: what AI runs and people have learned about each device (role, normal behaviour, decisions). `pinned` notes are kept for good (no expiry, no consolidation); `benign_sig` on a pinned note is a per-device benign IDS signature, read by `benignsig.py` (watcher, stream, risk) |
 | `chat.db` | `dashboard/state/` | Ask AI conversations (per user, mode 0600) |
 | `ranges/` | `dashboard/state/` | dashboard time-range results from the host broker |
 | `data/` | repo root (git-ignored) | collector work files (the UniFi cache is in `netmon.db`) |

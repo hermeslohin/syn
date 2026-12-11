@@ -54,7 +54,7 @@ All network-specific values live in the Syn database (`dashboard/state/netmon.db
 | **Site** | Your internal CIDR and prefixes, Elasticsearch URL, sensor IP, this host's IP and name, gateway name/DNS IP, home WAN IP, VPN prefixes, honeypot IPs, Fleet host name → IP (`host_ips`), crown-jewel hosts (scored highest impact), and `sensitive_terms` (host/user names the push guard should block). Optional pivot links (🔎 buttons): `kibana_url` (Kibana base, e.g. `https://so.example.lan/kibana/`), `kibana_data_view` (Discover data view id, default `logs-*`), `unifi_web_url` (UniFi Network web app base, e.g. `https://unifi.ui.com/consoles/<console-id>/network/default/` or `https://<gateway-ip>/network/default/`) and `unifi_paths` (label → page path under it). Leave `kibana_url` empty to hide the buttons. If you'll publish your own fork, also fill in `github_user`, `github_repo` and `image_repo`. |
 | **Network policy** | **Quick start: click Auto-discover from UniFi** (see below). Network **zones** (CIDR per VLAN), **zone_roles** (zone → `dmz`, `protected`, `mgmt`, `user` or `iot`), **device_classes** (MAC or IP → `iot`, `camera`, `media`, `game`, `personal`, `work`, `server`, `k8s` or `infra`), and **allow** rules for expected cross-zone flows, and the detection sensitivity tables: `scan_thresholds`, `upload_spike`, `beacon` and `spike_thresholds` (DNS long names, DNS volume, IDS signature spike, external fan-out, failed connections: a floor, a multiple of the device's normal, a variation factor, history days and a severity or off). Each is described in its ⓘ bubble and on the event cards in Related events. Anything else on a sensitive port, from the DMZ, or from IoT/cameras to servers is reported as a segmentation violation. |
 | **Endpoint policy** | Endpoint rules: expected admin source IPs (`admin_sources`), Fleet host → LAN IP (`endpoint_ips`), trusted tool paths (replace `/home/YOUR_USER`), syslog patterns, osquery posture expectations and per-host exceptions. The defaults are sensible; adjust the paths and IPs. |
-| **Known benign** | Suricata signatures, IP names and domains you have explained as benign. The review model can add to this (`add_known_benign`). |
+| **Pinned notes** (not a settings tab) | Benign IDS signatures, beacon / DNS domains, IP names, honeypots, crown jewels, game ports and the endpoint rule lists are pinned notes (**Security → Pinned notes**). `setup.sh` moves the template's lists into notes (`kb.py seed-settings`). |
 | `sec_accepted.json` (file, git-ignored) | Reviewed security-scan findings (filled in by `secfindings.py accept-current`). Start empty. |
 
 ### Auto-discover from UniFi
@@ -83,7 +83,7 @@ Optional extras:
 
 | Secret | Where | Notes |
 |---|---|---|
-| Elasticsearch API key | `~/.config/netmon/secrets.env` → `ES_API_KEY=<key>`, or **Configuration → Integrations** | Create a **read-only** key: Kibana → Stack Management → API keys, with `read` + `view_index_metadata` on `logs-*`. |
+| Elasticsearch API key | `~/.config/netmon/secrets.env` → `ES_API_KEY=<key>`, or **Configuration → Integrations** | Create a **read-only** key: Kibana → Stack Management → API keys, with `read` + `view_index_metadata` on `logs-*` and `.alerts-security.alerts-default` (Elastic detection-rule alerts, see [SECURITY_ONION.md](SECURITY_ONION.md)). |
 | UniFi Site Manager API key | `~/.config/netmon/secrets.env` → `UNIFI_API_KEY=<key>`, or **Configuration → Integrations** | https://unifi.ui.com → API. Optional. |
 | Web search key (optional) | `~/.config/netmon/secrets.env` → `FIRECRAWL_API_KEY`, `BRAVE_API_KEY` or `TAVILY_API_KEY` | Only if you pick that search backend (step 7c). DuckDuckGo needs no key, nor does a self-hosted Firecrawl (the cloud key is never sent to it). |
 | AI provider API keys | **AI pipeline configuration → AI providers** on the dashboard | Stored in the Syn database (owner-only file `dashboard/state/netmon.db`, mode 600). See step 7b. |
@@ -100,6 +100,8 @@ In Kibana **Fleet**, give your endpoint agent policies these integrations:
 - **Osquery Manager.** Import `osquery_pack.json` as a pack named `netmon-host-posture`, assign it to your policies and enable it.
 
 Hosts then appear on the dashboard's **Endpoints** page after the next collection.
+
+Then apply the **[recommended Security Onion settings](SECURITY_ONION.md)**: the Elastic and Sigma detection rules for Linux credential and persistence files that Syn reads as host alerts.
 
 ## 5. First collection (manual)
 

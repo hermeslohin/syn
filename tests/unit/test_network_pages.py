@@ -62,7 +62,7 @@ var document = { createElement: (t) => new El(t), getElementById: (id) => IDS[id
 var window = { innerWidth: 1400, addEventListener() {}, removeEventListener() {}, scrollTo() {} };
 var location = { hash: "", replace(h) { this.replaced = h; } };
 const svgEl = (t, a) => new El(t, a);
-var SITE = { site_name: "", internal_prefixes: ["10."], display_names: {}, honeypot_ips: [] };
+var SITE = { site_name: "", internal_prefixes: ["10."], display_names: {} };
 const HOST_IP_HINTS = {};
 var S = { snap: { raw: { devices: {} } }, reg: { policy: {} }, risk: null, issues: null, idx: { ipHosts: {}, rows: [] }, acks: {}, hist: [], histInRange: false };
 const V = { security: () => {}, devices: () => {} };
@@ -184,9 +184,9 @@ class InternalTraffic(unittest.TestCase):
         self.assertEqual(seen[0][0], "logs-zeek-so")
         self.assertEqual(out["flows"], [
             {"src": IP["laptop"], "dst": IP["server"], "port": 22, "proto": "tcp", "conns": 10, "answered": 9, "bytes": 5000,
-             "service": "ssh", "src_zone": "user", "dst_zone": "servers"},
+             "service": "ssh", "src_zone": "user", "dst_zone": "servers", "last": ""},
             {"src": IP["camera"], "dst": IP["laptop"], "port": 8080, "proto": "tcp", "conns": 4, "answered": 0, "bytes": 0,
-             "service": "", "src_zone": "iot", "dst_zone": "user"}])
+             "service": "", "src_zone": "iot", "dst_zone": "user", "last": ""}])
 
     def test_matrix(self):
         """The zone matrix sums conns and bytes per 'src -> dst' zone pair, keeps the 6 busiest port/protocols and lists the busiest pair first.
@@ -314,17 +314,20 @@ class HistoryAndRegistry(unittest.TestCase):
         self.assertNotIn("ports", d)
 
     def test_registry(self):
-        """/api/registry carries the policy zones and device classes, known-benign display names and the device registry.
+        """/api/registry carries the policy zones and device classes, IP labels and honeypot / crown-jewel flags from pinned notes, and the device registry.
         REQ: NET-08"""
         pol = F.zone_policy(device_classes={F.mac(2): "server"})
         store.jdump(pol, os.path.join(server.ROOT, "policy.json"))
-        store.jdump({"names": {net("servers", 1): "core switch"}, "signatures": []}, os.path.join(server.ROOT, "known_benign.json"))
+        import kb
+        kb.add_host_note({"subject": "ip:" + net("servers", 1)}, "core switch", "role", author="user:alice", flag="label")
+        kb.add_host_note({"subject": "ip:" + net("dmz", 70)}, "decoy", "role", author="user:alice", flag="honeypot")
         store.registry_save({F.mac(2): {"mac": F.mac(2), "name": "Lab Server", "ips": [IP["server"]], "known": True,
                                         "first_seen": "2026-01-01", "last_seen": "2026-01-05"}})
         r = server.registry()
         self.assertEqual(r["policy"]["zones"], pol["zones"])
         self.assertEqual(r["policy"]["device_classes"], {F.mac(2): "server"})
-        self.assertEqual(r["known_benign"]["names"], {net("servers", 1): "core switch"})
+        self.assertEqual(r["ip_labels"], {net("servers", 1): "core switch"})
+        self.assertEqual(r["flags"]["honeypot"], [net("dmz", 70)])
         self.assertEqual(r["devices_seen"][F.mac(2)]["ips"], [IP["server"]])
         _env.fresh_db()
         self.assertEqual((server.registry()["policy"], server.registry()["devices_seen"]), ({}, {}))
@@ -355,7 +358,7 @@ def netmap_state():
     """The S / SITE state app.js builds from /api/snapshot, /api/registry, /api/risk, /api/issues and /api/site."""
     zones = dict(POL["zones"], lab="10.0.4.0/24")
     reg = {"policy": {"zones": zones, "device_classes": {F.mac(1): "work", IP["server"]: "server", F.mac(3): "camera"}},
-           "known_benign": {"names": {IP["phone"]: "Benign Phone Name", GW_SRV: "core gw"}},
+           "ip_labels": {IP["phone"]: "Benign Phone Name", GW_SRV: "core gw"}, "flags": {"honeypot": [net("dmz", 70)]},
            "devices_seen": {
                "k1": {"mac": F.mac(1), "ips": [IP["laptop"]], "name": "Reg Laptop", "oui": "unknown", "known": True,
                       "first_seen": "2026-01-01", "last_seen": "2026-01-05", "days_seen": 5},
@@ -375,7 +378,7 @@ def netmap_state():
          "issues": {"open": [{"ip": IP["laptop"], "key": "a", "severity": "high", "title": "t-a"}, {"ip": IP["laptop"], "key": "b", "severity": "low", "title": "t-b"},
                              {"ip": IP["camera"], "key": "c", "severity": "low", "title": "t-c"}]},
          "acks": {"issue": {"c": {"at": "t"}}}, "idx": {"ipHosts": {IP["laptop"]: ["host-a"]}, "rows": []}}
-    site = {"display_names": {IP["camera"]: "Display Cam"}, "honeypot_ips": [net("dmz", 70)]}
+    site = {"display_names": {IP["camera"]: "Display Cam"}}
     return S, site, {"hint-host": net("servers", 80)}
 
 

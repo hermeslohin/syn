@@ -101,7 +101,7 @@ async function k8sCisCard(run, cluster) {
   C.results, { sort: "status", dir: 1 });
   const c = k8sBox(title, clTag, kpis([["Failed", sm.fail || 0, sm.fail ? "bad" : "good"], ["Review (warn)", sm.warn || 0, sm.warn ? "warn" : ""], ["Passed", sm.pass || 0, "good"], ["Manual / not visible", sm.manual || 0], ["Accepted", sm.accepted || 0]]),
     `<div class="muted small">${esc(C.benchmark || "")} · Kubernetes ${esc(C.version || "")} · checked ${esc(ft(C.generated))}${C.error ? ` · <span class="sev-high">last run failed: ${esc(C.error)}</span>` : ""} · <button class="k8sCisRun">Run now</button>
-    · Failed checks go to the <a href="#/issues">Fix list</a> (k8s-cis|cluster|id). Accept a check in Settings → Endpoint policy → k8s → cis_accept. Sections 1.1, 2 and 4 need node access and are listed as manual.</div>`, t);
+    · Failed checks go to the <a href="#/issues">Fix list</a> (k8s-cis|cluster|id). Accept a check in Settings → Endpoint policy → Endpoint findings → k8s → cis_accept. Sections 1.1, 2 and 4 need node access and are listed as manual.</div>`, t);
   c.querySelector(".k8sCisRun").onclick = async (e) => { e.target.disabled = true; e.target.textContent = "Running…"; const n = await k8sCisCard(true, cluster); c.replaceWith(n); };
   return c;
 }
@@ -177,7 +177,7 @@ V.k8s = async (el) => {
   el.insertAdjacentHTML("beforeend", `<div class="muted small" style="margin:-4px 0 8px">${tw}</div>`);
 
   el.appendChild((D.findings || []).length ? k8sBox("Kubernetes findings", table(null, [{ k: "priority", t: "Priority", fmt: (v) => badge(v) }, { k: "text", t: "Finding" }],
-    D.findings, { search: false }), `<div class="muted small">Also raised by the 15-minute watcher (Alerts) and fed to the event review as host findings (key prefix k8s-). Tune in Settings → Endpoint policy → k8s.</div>`)
+    D.findings, { search: false }), `<div class="muted small">Also raised by the 15-minute watcher (Alerts) and fed to the event review as host findings (key prefix k8s-). Tune in Settings → Endpoint policy → Endpoint findings → k8s.</div>`)
     : card("Kubernetes findings", `<div class="muted">No Kubernetes findings in this window.</div>`));
 
   if (K8S.cluster && !(D.inventory?.nodes || []).length) el.appendChild(card("No Security Onion data for this cluster", `<div class="muted">None of ${esc(K8S.cluster)}'s nodes ship Kubernetes logs or metrics to Security Onion: install the Elastic Agent Kubernetes integration in it. The CIS benchmark and image checks below use the Kubernetes API and work without it.</div>`));

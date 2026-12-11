@@ -565,7 +565,7 @@
       ${esWriterNote(E)}`);
     c.id = "ai-lookups";
     const body = document.createElement("div"); body.style.cssText = "display:flex;flex-direction:column;gap:8px;margin-top:8px";
-    body.append(esQueriesRow(D), webSearchRow(D), vrRow(D), lookupPlanRow(D), webCacheRow(D));
+    body.append(esQueriesRow(D), webSearchRow(D), vrRow(D), lookupPlanRow(D), webCacheRow(D), reuseRow(D));
     c.appendChild(body);
     if (!D.admin) c.appendChild(Object.assign(document.createElement("div"), { className: "small muted", textContent: "Only an admin can change these." }));
     return c;
@@ -707,6 +707,28 @@
     return r;
   }
   // look-ups first: a planning call that can only ask for Elasticsearch / web look-ups, before the reviewer decides (admin)
+  // verdict reuse ("recycle"): a repeat of an event on the same host takes the last pipeline run's verdict for this many hours
+  function reuseRow(D) {
+    const cfg = D.config?.reuse || { hours: 24, max: 720 };
+    const r = document.createElement("div"); r.className = "llm-row";
+    r.appendChild(Object.assign(document.createElement("span"), { className: "k", textContent: "Reuse verdicts (recycle)" }));
+    const lab = r.appendChild(document.createElement("label")); lab.className = "small";
+    const inp = lab.appendChild(Object.assign(document.createElement("input"), { type: "number", min: 0, max: cfg.max || 720, step: 1, value: cfg.hours, style: "width:5em" }));
+    lab.append(" hours (0 = never: every event goes through the pipeline)");
+    const btn = r.appendChild(Object.assign(document.createElement("button"), { type: "button", textContent: "Save" }));
+    const msg = r.appendChild(Object.assign(document.createElement("span"), { className: "small muted" }));
+    const show = (h) => +h ? `now: ${h} h` : "now: off (never reused)";
+    msg.textContent = D.admin ? show(cfg.hours) : show(cfg.hours) + " · only an admin can change this";
+    inp.disabled = btn.disabled = !D.admin;
+    btn.addEventListener("click", async () => {
+      btn.disabled = true; msg.textContent = "saving…";
+      try { const r2 = await apiPost("/api/llm/reuse", { hours: Number(inp.value) }); Object.assign(cfg, r2.reuse); inp.value = cfg.hours; msg.textContent = "saved · " + show(cfg.hours) + " (from the next review pass)"; }
+      catch (e) { msg.textContent = "error: " + e.message; inp.value = cfg.hours; }
+      btn.disabled = !D.admin;
+    });
+    r.title = "A repeat of an event on the same host (same kind, same label once counts are folded, same files, paths, users, domains and IPs) takes the verdict of the AI pipeline run within this window instead of running again; a person's Expected / Benign or closure on the original is kept. After the window it runs again. 0 = never reuse.";
+    return r;
+  }
   function lookupPlanRow(D) {
     const cfg = D.config?.lookup_plan || { enabled: true };
     const r = document.createElement("div"); r.className = "llm-row";
@@ -1064,7 +1086,7 @@
         <div class="small rl-clsinfo" style="margin-top:3px"></div></div>
       <div class="rl-win" style="margin:10px 0 4px"><b>Time window</b>
         events are only correlated within <b class="rl-wmax"></b> minutes of each other: the <b>event window</b>, set under
-        <a href="#/settings/site?at=event_window_minutes">More &gt; Settings &gt; Site &gt; event_window_minutes</a>. The same setting is the review job's coverage and the event reviewer's settle wait.
+        <a href="#/eppolicy/site?at=event_window_minutes">Settings &gt; Endpoint policy &gt; Site &gt; event_window_minutes</a>. The same setting is the review job's coverage and the event reviewer's settle wait.
         Events without a time, such as open vulnerabilities, always count. Links that already have a verdict are kept.
         <div class="small rl-winfo" style="margin-top:3px"></div></div>
       <div class="rl-disc" style="margin:10px 0 4px"><b>Discard old verdicts</b>
@@ -1621,7 +1643,7 @@ curl -s localhost:8091/v1/systemone -H 'content-type: application/json' \
         each run collects everything that arrived since the previous run plus one window before it (so nothing falls between runs);
         and the event reviewer labels a correlated group once, when its newest event is one window old (plus ${esc(Math.round((L.ingest_slack_s || 300) / 60))} min for late log arrivals)
         and none of its links is undecided. The job runs at least once per window. The daily run (${String(L.daily_hour ?? 5).padStart(2, "0")}:00 UTC) still covers 24 h for the device baseline.</div>
-      <div class="small" style="margin-top:6px">Change it under <a href="#/settings/site?at=event_window_minutes">More &gt; Settings &gt; Site &gt; event_window_minutes</a> (${esc(L.min)}-${esc(L.max)} min, default ${esc(L.default ?? 10)}); it applies within seconds.${L.migrated ? ` <span class="muted">(${esc(L.migrated)})</span>` : ""}</div>`;
+      <div class="small" style="margin-top:6px">Change it under <a href="#/eppolicy/site?at=event_window_minutes">Settings &gt; Endpoint policy &gt; Site &gt; event_window_minutes</a> (${esc(L.min)}-${esc(L.max)} min, default ${esc(L.default ?? 10)}); it applies within seconds.${L.migrated ? ` <span class="muted">(${esc(L.migrated)})</span>` : ""}</div>`;
     c.id = "ai-lookback";
     return c;
   }

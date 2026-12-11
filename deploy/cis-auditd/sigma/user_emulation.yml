@@ -1,0 +1,53 @@
+title: "Syn auditd - Program switched user without sudo or su"
+id: 6ea0afd2-1f2c-505a-96f6-5ea33eb2044c
+status: experimental
+description: "A process ran with an effective user different from its real user (CIS user_emulation) and the program was not sudo, su, pkexec, doas, runuser, newgrp or sg. Keyed on the CIS audit rule key 'user_emulation' (cis-auditd.sh)."
+references:
+    - https://www.cisecurity.org/benchmark/ubuntu_linux
+author: Syn (Hermes)
+date: 2026-12-10
+tags:
+    - attack.privilege-escalation
+    - attack.t1548
+logsource:
+    product: linux
+    service: auditd
+detection:
+    selection:
+        event.dataset: 'auditd_manager.auditd'
+        auditd.message_type: 'syscall'
+        tags: 'user_emulation'
+    filter_0:
+        process.executable|endswith:
+            - '/sudo'
+            - '/su'
+            - '/pkexec'
+            - '/doas'
+            - '/runuser'
+            - '/newgrp'
+            - '/sg'
+            - '/sudoedit'
+            - '/passwd'
+            - '/chsh'
+            - '/chfn'
+            - '/gpasswd'
+            - '/crontab'
+            - '/at'
+            - '/mount'
+            - '/umount'
+            - '/fusermount'
+            - '/fusermount3'
+            - '/ssh-agent'
+            - '/Xorg'
+            - '/chrome-sandbox'
+            - '/polkit-agent-helper-1'
+            - '/unix_chkpwd'
+            - '/ksu'
+            - '/snap-confine'
+            - '/dbus-daemon-launch-helper'
+            - '/ping'
+            - '/ntfs-3g'
+    condition: selection and not filter_0
+falsePositives:
+    - Other legitimate setuid programs: add them to the filter
+level: high

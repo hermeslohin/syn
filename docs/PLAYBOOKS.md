@@ -146,7 +146,7 @@ Field names follow your Security Onion version; confirm them in a Discover resul
 
 **Decide and act**
 
-- Benign: add the domain to the known-benign list (admin adds it to `dns_domains` on **More → Settings → Known benign**), check the row off, and add a 📝 note saying why.
+- Benign: pin a note on the device (Security → Pinned notes) clearing the domain of DNS-tunnel suspicion for it (an admin can clear it for every device on a note on the domain), check the row off, and add a 📝 note saying why.
 - Suspicious: isolate or block the device at the gateway, block the domain, capture the process (command line, parent, path, hash) from Endpoints, and preserve the Kibana queries. Treat any credentials used on the device as exposed.
 
 ---
@@ -454,7 +454,8 @@ A tool that cries wolf gets ignored. Tune with a reason and keep an exit.
 | "This is permanently allowed" | `allow` rule in the network policy (admin, More → Settings) | Policy-level exception |
 | "This family of events is noise" | 🚫 suppress (admin / defender) | Hides the finding, keeps correlation |
 | "Don't send this to the model" | Set the event-type pair to **skip** (AI pipeline configuration → Review limits) | Those links are never sent to the event reviewer; reduces token cost |
-| "This domain / signature is benign here" | Known benign list (admin, More → Settings) | Separated from signal in scoring and reports |
+| "This signature is benign from this device" | 📌 Pinned host note with a benign IDS signature (host page, or Security → Pinned notes) | That device's alerts for it are noise; other devices still alert |
+| "This domain is benign here" | 📌 Pinned note clearing the domain (beacon / DNS) on the device, or on the domain for every device (admin) | Separated from signal in scoring and reports |
 | "This device behaves like this on purpose" | 📝 host note (category *behavior* or *role*) | The AI reads it; people's notes are authoritative |
 
 Guidelines:
@@ -485,7 +486,7 @@ Research is how Syn tells them apart. Each layer below adds evidence to the even
 | Related events | Did other devices or other detections join in at the same time? | **Related** count, correlated artifacts |
 | Web sources | *Why* is a legitimate CDN listed? (a report: the vendor was hijacked to serve a malicious script) | 🌍 **Web sources**, linked `[W1]` `[W2]` in the reason |
 | **Researched artifacts** | Did the attack *reach this network*? Every attacker domain, URL, IP and hash the report names, checked in 30 days of logs | 🔬 **Researched artifacts**, *seen here* / *not seen here* |
-| Indicator notes | Is this domain / IP / hash known bad, and which article says so? (kept for every later event) | 📝 on the artifact, Network → DNS, TLS and IPs |
+| Indicator notes | Is this domain / IP / hash known bad, and which article says so? (kept for every later event) | 📝 on the artifact, Network → Network artifacts |
 | Your notes | What is this device, who uses it, is this expected? | 📝 host and artifact notes |
 
 **Steps**

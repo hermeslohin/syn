@@ -498,8 +498,9 @@ def build(raw, analysis, alerts, issues, admin, internal, resolve, techniques, l
             tech = x["tech"] & y["tech"]
             if tech:
                 s += 1; why.append("same ATT&CK technique " + ", ".join(sorted(tech)[:2]))
-            if s >= MIN_SCORE:
-                related[eid].append({"id": oid, "score": round(s, 2), "why": why})
+            if s >= MIN_SCORE:  # hosts / host_only: what the link rests on (corr_llm.link_joins: may it join two events into one group?)
+                related[eid].append({"id": oid, "score": round(s, 2), "why": why, "hosts": sum(1 for en in shared if en[0] == "ip"),
+                                     "host_only": bool(shared) and all(en[0] == "ip" for en in shared)})
     out = {}
     for eid, lst in related.items():  # best first, at most 4 of any one type so one noisy type cannot crowd out the rest
         lst.sort(key=lambda r: -r["score"])

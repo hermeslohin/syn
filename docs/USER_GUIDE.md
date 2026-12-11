@@ -66,7 +66,7 @@ Syn only reads data. It never changes the network, the gateway or Security Onion
 | **Alerts** | Urgent alerts from the watcher (every event window, default 5 min). The number is your unread count. |
 | **Open events** | Your to-do list: every event nobody has accepted (checked off) yet, of any age. Not time based; repeats of one condition are one row. The number is how many are open; the page lists at most 5000 rows (most severe and newest first). See [Open events vs Posture](#open-events-vs-posture). |
 | **Security ▾** | Posture, Threat intel, ATT&CK, Risk, Fix list. |
-| **Network ▾** | Network map, Lateral movement, DNS, TLS and IPs, Traffic map, **Users** (accounts seen in the logs and their usual patterns; the dashboard's own logins are under More → Dashboard users). |
+| **Network ▾** | Network map, Lateral movement, Network artifacts, Traffic map, **Users** (accounts seen in the logs and their usual patterns; the dashboard's own logins are under More → Dashboard users). |
 | **Devices ▾** | Hosts (everything on the network), Endpoints (computers running the Elastic Agent) and Notes (what the AI and people have written about devices and events). |
 | **More ▾** | Ask AI, AI pipeline monitoring, AI pipeline configuration, Checked, Dashboard users, Configuration, Settings (policy and site values, as tables) and Audit log (admins). |
 | 🔔 | Unread urgent alerts. Click to open Alerts. |
@@ -77,7 +77,7 @@ Syn only reads data. It never changes the network, the gateway or Security Onion
 ### Choosing a time range
 
 Every page except Alerts shows the selected time range: Overview, Posture's findings, Threat intel, ATT&CK, Risk,
-Network map, **Lateral movement**, DNS, TLS and IPs, Traffic map, Users, **Devices (including New devices)** and Endpoints.
+Network map, **Lateral movement**, Network artifacts, Traffic map, Users, **Devices (including New devices)** and Endpoints.
 
 - **The last 24 hours** (the default when you open the dashboard) is collected in the background every 15 minutes, so it
   loads at once. It is at most 30 minutes old; ⟳ moves it to the newest one.
@@ -261,6 +261,8 @@ The **Related** column shows how many links an event has. Click it to see them, 
 
 The scheduled review job does **not** research events: that costs the most tokens. Its event reviewer reuses an earlier note when an event repeats one already researched. A new event is researched only when you open its 📝 and click **🔬 Send to research**; the research is then done for that one event.
 
+A repeat of an event on the same host within the verdict-reuse window (AI review page, default 24 h) is not run through the AI pipeline again: it takes the earlier run's verdict. Such **recycled verdicts** carry a **golden recycle logo** next to the label (event lists, the event window, its variants, the firing the verdict was recycled for, and Alerts); hover or long-press it for the original run's time and when it runs again.
+
 An event with a note shows a **✨ verdict** button next to its Related count. Click it to read:
 
 - the verdict and priority;
@@ -305,7 +307,7 @@ anything was seen.
 
 **Each indicator also gets an artifact note.** Syn files a note on the domain, IP or hash saying it is **malicious**
 (attacker infrastructure named in a threat report), whether it was seen on your network, and a **link to every
-article that named it**. Tap 📝 on the artifact to read it; domain and IP notes are also on **Network → DNS, TLS and IPs**. A later report naming
+article that named it**. Tap 📝 on the artifact to read it; domain and IP notes are also on **Network → Network artifacts**. A later report naming
 the same indicator adds its link to the same note. The AI reads these notes on every later event that shows the
 indicator, so if a device contacts it next month the verdict starts from the report. If a note is wrong, **reject**
 it (admins and defenders): the AI never changes a note a person approved or rejected. Only real threat reports are
@@ -335,7 +337,7 @@ Notes are what Syn knows about your network. The AI reads them before it judges 
 | Note | Written by | Where you see it |
 |---|---|---|
 | **Host notes** (a device, endpoint or account) | The event reviewer and event research (✨ AI), and people (👤) | Each device and endpoint page (Devices → Hosts → click a host) |
-| **Internet notes** (an external IP or range, a domain or subdomain, or a TLS certificate) | The same, keyed by IP, by domain or by certificate fingerprint | **Network → DNS, TLS and IPs** |
+| **Internet notes** (an external IP or range, a domain or subdomain, or a TLS certificate) | The same, keyed by IP, by domain or by certificate fingerprint | **Network → Network artifacts** |
 | **Event notes** (one event) | People, with the 📝 button beside an event's Related count | The 📝 popover, and grouped by signature on **Security → Event notes** |
 
 **Accepting and rejecting host and Internet notes** (admins and network defenders)
@@ -366,7 +368,7 @@ Every note list (a host's or endpoint's **Notes** card, an IP, range, domain or 
 - **Review:** not reviewed, ✓ accepted or ✕ rejected. **Category:** behavior, role, risk and so on. **Filter notes…:** words in the text or the artifacts.
 - **✕ Clear** shows every note again. Your *Written by*, review and category picks follow you from host to host (a page that has no such note shows everything).
 
-On **Network → DNS, TLS and IPs**, **Written by** at the top of the notes section narrows the IP, domain and certificate lists to entries with a note by that author; the Notes, Latest note and By columns then count only that author's notes. **Security → Event notes** has the same kind of bar: **Written by** (each person), **Verdict** (expected, benign, suspicious, plain note), **Applies to** (its own event only, events with its artifacts, or ⚠️ *every event on a host*: a verdict whose only ticked artifacts are an internal IP or a device, which covers everything on that host), **Review** (approved, awaiting approval, rejected), **Expiry** (still counting or expired), the type and a text box that also searches the ticked artifacts. Card titles then read *(2 of 5 · 3 of 7 notes)*; **✕ Clear** shows everything.
+On **Network → Network artifacts**, **Written by** at the top of the notes section narrows the IP, domain and certificate lists to entries with a note by that author; the Notes, Latest note and By columns then count only that author's notes. **Security → Event notes** has the same kind of bar: **Written by** (each person), **Verdict** (expected, benign, suspicious, plain note), **Applies to** (its own event only, events with its artifacts, or ⚠️ *every event on a host*: a verdict whose only ticked artifacts are an internal IP or a device, which covers everything on that host), **Review** (approved, awaiting approval, rejected), **Expiry** (still counting or expired), the type and a text box that also searches the ticked artifacts. Card titles then read *(2 of 5 · 3 of 7 notes)*; **✕ Clear** shows everything.
 
 **Approving event notes from User accounts** (admins and network defenders)
 
@@ -386,7 +388,7 @@ Pending notes are counted under **Awaiting approval** on **Security → Event no
 - Unused notes expire. Every host, internet, DNS and pod note carries the date it was created and the date it was last used, and shows a ⌛ badge with the days it has left (hover for the dates). A note counts as used when an AI job reads it for an event or host it involves (event reviewer, event research, review job), or when someone edits, accepts or rejects it; each use restarts its clock. Opening a page or listing notes does not. A note unused for the set number of days (30 by default) is deleted (checked hourly). Admins change the days with **Note expiry** on the AI pipeline pages; 0 turns expiry off. Notes that existed before expiry was added got a full period from the day it was switched on.
 - Nightly **host note consolidation** (AI pipeline configuration) merges overlapping, unreviewed AI notes. Notes written by people, accepted and rejected notes, and correlation profiles are never changed by it.
 - Every add, delete, accept, reject and approve is logged with the user's name in the **Audit log**.
-- The host pages and the DNS, TLS and IPs notes tables count the accepted (✓) and rejected (✕) notes per device, IP or domain.
+- The host pages and the Network artifacts notes tables count the accepted (✓) and rejected (✕) notes per device, IP or domain.
 
 See [ACCESS_CONTROL.md](ACCESS_CONTROL.md) for exactly which role may do what.
 
@@ -425,7 +427,7 @@ In short: **Posture is the history, Open events is the backlog.** Accepting some
 
 ### Open events
 
-Everything nobody has accepted (checked off) yet, **whatever its age**. The time range in the header does not apply to this page: an unreviewed finding from last week, or last month, stays here until someone accepts it. Events do not expire. Only accepting them (by hand or through an auto-close rule you enabled) removes them. Fix-list items (vulnerabilities and misconfigurations) and watcher alerts are not on this page or in its count. They have their own pages, **Fix list** and **Alerts**, and most alerts also show up here as their own event (endpoint finding, IDS event, threat-intel hit, admin session). The nav item shows how many are open; the page lists at most 5000 rows, most severe and newest first.
+Everything nobody has accepted (checked off) yet **that happened in the time range chosen in the header** (any firing of any variant inside it; a range ending now has no upper bound). The nav count follows the same range. An unreviewed finding from last week stays open until someone accepts it; pick a longer range to see it. Events do not expire. Only accepting them (by hand or through an auto-close rule you enabled) removes them. Fix-list items (vulnerabilities and misconfigurations) and watcher alerts are not on this page or in its count. They have their own pages, **Fix list** and **Alerts**, and most alerts also show up here as their own event (endpoint finding, IDS event, threat-intel hit, admin session). The nav item shows how many are open; the page lists at most 5000 rows, most severe and newest first.
 
 **First occurred / Last occurred** are when the activity behind the event happened: the earliest and latest Elasticsearch record (Zeek connection, DNS or TLS log, IDS alert, endpoint process/network/file event, auth log) over every window the event appeared in. They are filled in every 15 minutes. Events with no record behind them (agent offline, silent device, Kubernetes inventory, code-scan alerts), or not looked up yet, show when Syn saw them instead, greyed and marked *(seen)*. In the detail window each firing is headed by the time it happened, with "Syn saw it …" beside it.
 
@@ -452,12 +454,12 @@ Everything nobody has accepted (checked off) yet, **whatever its age**. The time
 
 ### Security → Posture
 
-What happened **in the selected time range** 🕒, listed as reported: each finding has its own row with that window's numbers, and repeats are **not** collapsed. Events older than the range are not shown here; if nobody accepted them they are still on [Open events](#open-events-vs-posture). Check-offs made here count everywhere (see [Open events vs Posture](#open-events-vs-posture)).
+What happened **in the selected time range** 🕒, listed as reported: each finding has its own row with that window's numbers, and repeats are **not** collapsed. Every box is time bound: a row is shown only when it happened inside the range (its own times, or the Elasticsearch record times in the **Occurred** column); a finding with no record of happening in the range, such as an agent that is not protected, is left out. Events older than the range are not shown here; if nobody accepted them they are still on [Open events](#open-events-vs-posture). Check-offs made here count everywhere (see [Open events vs Posture](#open-events-vs-posture)).
 
 | Box | What it is |
 |---|---|
 | Baseline findings | Things a device did differently from its own normal: new ports or services, traffic spikes, new countries or ASNs, new DNS habits, new TLS fingerprints. Needs 3 days of history. Columns include the **Device** (its name from the device registry, inventory or DHCP; the MAC address only when no name is known, otherwise on hover), its **Host IP** and **Last seen**; a filter box searches the table. |
-| Host findings | Problems seen on the computers themselves: new accounts or groups, failed logins, sudo use, agent problems, Defend failures, system-log errors, new listening ports, unusual processes. Has a **Host** column (the computer the finding came from, linking to its endpoint page), a **To** column like the IDS From/To (the remote address or name for outbound connections and lookups; this host and port, with the source, for inbound connections, logins and new listeners; empty for accounts, files, processes and agent health) and a **Last seen** column and a filter box; **show N checked** folds checked-off findings back in. First-seen findings (new executable, new destination, new login, new listener) are judged against the host baseline as it was when the range started, so a range shows the ones that happened in it even after the review job has learned them. The Endpoints page's *Investigate* and *Checked off* tiles open this box already filtered. |
+| Host findings | Problems seen on the computers themselves: failed logins, sudo use, agent problems, Defend failures, system-log errors, new listening ports, unusual processes. Has a **Host** column (the computer the finding came from, linking to its endpoint page), a **To** column like the IDS From/To (the remote address or name for outbound connections and lookups; this host and port, with the source, for inbound connections, logins and new listeners; empty for accounts, files, processes and agent health) and a **Last seen** column and a filter box; **show N checked** folds checked-off findings back in. First-seen findings (new executable, new destination, new login, new listener) are judged against the host baseline as it was when the range started, so a range shows the ones that happened in it even after the review job has learned them. The Endpoints page's *Investigate* and *Checked off* tiles open this box already filtered. |
 | IDS events / alerts | Suricata detections in the window, grouped by rule (one IDS event per rule). On Posture the box is laid out like Baseline and Host findings: check box and 🚫 suppress (the same check-off as on Open events), 💬 / 🔎, a **Severity** badge (Suricata severity 1 = high, 2 = medium, 3 = low) that colours the row's left edge, then signature, category, verdict, count, hosts, ports and **Occurred** (first – last alert). Checked-off rules hide behind *show N checked* in the box title. The **Verdict** column shows the last verdict on each rule: the event reviewer's label (*suspicious*, *benign*, *expected*; 👤 when a person's verdict was applied), *Pending review* / *Not reviewed*, and 📝 the research note verdict. A rule keeps its verdict across windows and time ranges, so it shows even when the rule is not in the loaded run; tap the label for the reason. — means no verdict yet (very chatty informational rules are not events and never get one). The same column is on a device's **IDS alerts** box and on Threat intel's malware / exploit-class signatures. |
 | Segmentation violations | Connections the zone policy doesn't allow, each with a **Clear** box; **show N checked** brings cleared flows back into the list. |
 | Beacon candidates | Connections that repeat on a regular timer (possible malware check-ins; usually updates or telemetry). Each row has a check box; the same list is on the device page. |
@@ -468,7 +470,7 @@ What happened **in the selected time range** 🕒, listed as reported: each find
 | DNS-tunnel scoring | Domains with many random-looking subdomains (possible data smuggling over DNS). The 🔎 button on each row opens Kibana Discover links for that domain (all lookups, NXDOMAIN, TXT/NULL/ANY, per source device, TLS sessions); it needs `kibana_url` in the site settings. Each row has a check box (keyed by DNS name): check it off to hide it everywhere; "show N checked" brings it back. |
 | Zeek notices / weird | Protocol oddities and notices from Zeek. |
 | Files | Files transferred over the network and their reputation. |
-| Software inventory from traffic | Software versions seen in network traffic. |
+| Software inventory from traffic | Software versions seen in network traffic during the range, with when they were seen. |
 | Gateway security (UniFi) | IPS settings, security and gateway events, admin sign-ins and configuration changes. Each gateway event has a check-off box and (admin / defender) a 🚫 suppress button, plus Related links and research notes. **show N checked** brings checked events back. |
 
 ### Security → Threat intel
@@ -505,6 +507,18 @@ Every 📝 note people wrote on an event (the menu item has a gold compass), gro
 - **✕** deletes a note; **＋ Note** (IDS signatures) adds a plain note to the signature's IDS event; **Approve / Reject** review notes written by User accounts.
 - Admins and network defenders can edit any note and an edit keeps its review status. A User can edit only their own notes, and an edited User note goes back to *awaiting approval*.
 - The filter box matches signature names, note text, verdicts and authors.
+
+### Security → Pinned notes
+
+Notes kept for good. A pinned note never expires, the nightly note consolidation never merges or rewrites it, and the AI may not change or delete it. Every note a person writes is pinned (host, device, IP / range, endpoint, domain, executable / artifact, signature, and an approved event note without an expiry). Cards: **AI suggestions**, **Hosts**, **Executables**, **Domains**, **Other artifacts**, **Signatures**, **Events**; the filter box and kind menu narrow them.
+
+- **AI suggestions:** event research may propose keeping one of its notes, with a reason. **Accept pin** (gold thumb tack) pins and approves it; **Dismiss** marks it rejected (never sent to the AI, never proposed again).
+- **Benign IDS signatures:** a pinned note with a 🛡️ benign IDS signature (text in the Suricata alert name, e.g. *APT User-Agent*) treats that signature as noise only when the note's device is the source, in the watcher, the stream and risk scoring. The same signature from another device still alerts. A note on the signature itself (**Pin a new note → IDS signature**) covers every device; prefer a host note. A suggested one does nothing until accepted. This replaced the network-wide *Known benign → signatures* list (its 39 entries were moved to pinned notes on the devices that generated them).
+- **Crown jewels from the host page:** admins and network defenders see **👑 Make crown jewel** next to *Impact* on a host's *Risk to the network* card (device and endpoint pages). It asks why, saves a pinned note flagged *crown jewel* and rescores risk (impact 5). **Remove** deletes it again.
+- **Benign domains:** a pinned host note can also name a domain whose regular check-ins are expected (not beaconing) or that is not DNS tunnelling, for that device only. A note on the domain itself with *expected from every device* clears it network-wide (admin only). This replaced *Known benign → beacon_domains / dns_domains*.
+- **Settings kept as notes (⚙️, admin only):** IP names (*label*, was *Known benign → names*), *honeypot*, *crown jewel* (maximum impact in risk scoring) and *game port* (were Site settings), and the **Endpoint rules** card: package manager processes, package-managed paths, memfd-allowed programs, first-run-allowed programs, trusted tool paths, suspicious exec directories, sensitive files, suspicious command lines, service parents and suspicious outbound ports (were Endpoint findings lists). Each value is one pinned note saying why. Removing every note of a list brings back its built-in default. The Known benign settings tab is gone.
+- **Pin a new note** (defender / admin): pick a host, an IP, an executable (program name, path, prefix or glob), a path, a command-line pattern (regular expression), a port, a domain or (admin) an IDS signature; write why; then optionally a benign signature or domain (hosts / IPs) or (admin) the setting it holds. Host pages have the benign-signature field under their Notes card.
+- **Unpin** lets a note expire again when unused. **Pin** on Security → Event notes pins an event note and removes its verdict expiry.
 
 ### Security → Fix list
 
@@ -554,7 +568,11 @@ The accounts seen in your logs (endpoint logins, failed attempts, sudo, admin se
 - **Account page:** the same tiles (successful, failed, sudo, hosts, sources, each filtering the *Where and how* table), the pattern and active hours, which host it is used on, from where and by which method or command, and the events in the latest report that name it.
 - The correlation also writes these profiles as notes: a per-host account profile and frequent-IP profiles. They appear on the host's page and are read by the event reviewer.
 
-### Network → DNS, TLS and IPs
+### Network → Network artifacts
+
+(Was *DNS, TLS and IPs*.) DNS, TLS certificates, notes on external IPs / domains / certificates, and **Ports**: every port served (inbound) or used (outbound) in the snapshot plus every port with a note, with the serving / using device counts, connections, internet connections and the latest note (⚙️ marks a game port or a suspicious outbound port). 📝 on a port opens its notes; **Add a note about a port** takes `25565`, `4444/tcp` or `5353/udp`.
+
+**Draft with the event reviewer** (defender / admin; buttons ✨ Benign / ✨ Expected / ✨ Suspicious) sits above the text box in every event 📝 popover (Open events, Alerts), every artifact 📝 popover, in *Add a note about a port* and in *Pin a new note*: **🟢 Benign**, **✅ Expected** or **⚠️ Suspicious** asks the event reviewer model to draft the note from the artifact's notes (and notes on wider scopes), recent events naming it with the reviewer's labels, and threat-intel matches. The draft only fills the text box; edit it and press **Add note** to save. If the evidence does not support your call, the draft says so in red.
 
 One page for DNS, TLS and what is known about the outside world (it replaces *DNS & TLS* and *Internet notes*; old `#/netnotes` and `#/tls` links still work). Links at the top jump to each part.
 
@@ -617,12 +635,55 @@ Columns: last check-in, OS, addresses, look-ups and failures in 24 h, average co
 
 ![Endpoints page](img/endpoints.png)
 
+### Settings → Endpoint policy and Devices → Device groups
+
+**Endpoint policies** (Settings → Endpoint policy) are reusable and separate from the groups. Each policy holds:
+  - **Review events** — send the events to the event reviewer at all. Off: they show
+    *Not reviewed: endpoint policy 'Quiet' (group 'IoT') set to not review*.
+  - **Search Elasticsearch** — the event reviewer may search Elasticsearch for them.
+  - **Ask Velociraptor** — Syn may collect host state from the device's Velociraptor agent. Never asked on a host whose policy has it off.
+  - **🔔 Alarms** — every alarm switch (by category, with all / none).
+  Every switch, alarm, alarm category and device-group option has a gold **?**: hover (or focus / tap) it to see what
+  it is, what generates the underlying event (e.g. Zeek on the Security Onion sensor, or Elastic Agent's System /
+  Elastic Defend integration shipped by Fleet through Logstash into Elasticsearch), how Syn picks it up (Correlation
+  review job, watcher, event stream, host broker) and what Syn does with it.
+  Build a policy (start from a copy of another), then pick it on each device group. Editing a policy changes every group
+  using it; a policy in use cannot be deleted. The page's other tabs hold Network rules (zones, ports, allow rules,
+  all-devices thresholds, site-wide Auto-tune, UniFi discovery), Endpoint findings and Site.
+
+**Device groups** (Devices → Device groups) say which devices are in which group. Each group picks an **endpoint policy**
+and a threshold **sensitivity**: **high** tightens upload / volume spike, internal scan and beaconing thresholds (alarms
+sooner), **low** widens them, **medium** uses the all-devices numbers (and follows later edits of them). **⚖ Thresholds**
+shows what each level gives the group; **✨ Suggest thresholds** (admins) replays the group's own traffic and can set
+tuned numbers (sensitivity *custom* until a level is picked again).
+
+- **Auto-add rules.** Every group except Unassigned can have rules that pull devices in automatically: a **host name**
+  (case-insensitive; `*` = any run of characters, `?` = one character, e.g. `talos-*`, `*cam*`, `sonoszp*`) or a private
+  **subnet** (e.g. `172.16.30.0/24`). A device that isn't placed yet — every new device — joins the group whose rule
+  matches; a host-name rule beats a subnet rule and the narrowest subnet wins. Devices placed by hand (including ones
+  moved to Unassigned) are never moved by a rule; **Move selected to → back to the auto-add rules** hands them back.
+  Removing a rule hands the devices it placed back to the rules. The **Placed** column shows ✋ by hand or ⚙ the rule.
+- **Groups are device classes.** Every device class is a group and Unassigned is *unclassified*. Moving a device
+  between groups changes its class, so every per-class rule follows. A new group is a new class that starts out
+  *behaving like* a built-in class; deleting a group removes its class.
+- **Unassigned devices** is fixed: every device in no group, including new devices Syn has just found (marked *new* for
+  7 days), and internal addresses Syn has no device for. Set its switches to decide how new devices are treated. Deleting
+  a group moves its devices back here.
+- **Agent warnings.** Every device shows whether it has an Elastic Agent (Fleet) and a running Velociraptor agent. A group
+  warns when Velociraptor (or Elasticsearch) is on but some of its devices have no agent, and saving or moving devices asks
+  before applying such a combination. Without an Elastic Agent only network logs (Zeek, Suricata, firewall) can be searched.
+- **Mixed events.** When an event names devices from several groups, one group that reviews is enough to review it, and one
+  that allows Elasticsearch is enough to search; Velociraptor is decided per host.
+- **On every event** (Open events, below the queries) an **Endpoint policy** line shows the event's groups and, for its
+  latest review, whether Elasticsearch and Velociraptor ran — and if not, why: switched off in AI pipeline configuration,
+  integration not set up, a light member review, the group's policy, or no Velociraptor agent installed / running on the device.
+
 ### Devices → Kubernetes
 
 Security monitoring of the Kubernetes cluster, built **only from Security Onion data**: what the Elastic Agent Kubernetes integration ships (container logs, Kubernetes events, API server metrics, pod/container/node metrics) plus Security Onion alerts that involve a node or pod IP. Syn never connects to the cluster (no kubectl, no API access). Choose the window (1 hour to 7 days) at the top, or use the header time picker.
 
 - **Security Onion data coverage:** every Kubernetes data set with its last arrival and collector error. If *kubernetes.container_logs* is stale or missing, the log checks are blind, and a finding says so. Error rows are collectors that run but cannot reach their target (for example kube-state-metrics that is not installed).
-- **Container-log security signals:** container log lines that match reverse-shell and suspicious-command text, crypto-miner indicators, web-attack payloads (`${jndi:`, path traversal, `/etc/passwd`), private keys written to logs, authentication failures, access denied, TLS errors and crashes, by pod and container, with an example line. Namespaces whose logs legitimately contain such text (a threat-intel platform) can be exempted per pattern kind in **Settings → Endpoint policy → k8s → signal_exempt**. Exempt rows stay visible, greyed out, and raise no finding.
+- **Container-log security signals:** container log lines that match reverse-shell and suspicious-command text, crypto-miner indicators, web-attack payloads (`${jndi:`, path traversal, `/etc/passwd`), private keys written to logs, authentication failures, access denied, TLS errors and crashes, by pod and container, with an example line. Namespaces whose logs legitimately contain such text (a threat-intel platform) can be exempted per pattern kind in **Settings → Endpoint policy → Endpoint findings → k8s → signal_exempt**. Exempt rows stay visible, greyed out, and raise no finding.
 - **API server security:** what the API server counted in the window: 401/403 responses, pod **exec / attach / port-forward** (interactive access into containers), writes to RBAC objects, secrets, webhooks and nodes, throttling and 5xx. These are request counters, not audit logs, so they show the kind of request and its result but not who sent it.
 - **Kubernetes warning events:** warning events (BackOff, Unhealthy, FailedMount, Evicted…), with security-relevant ones (forbidden, PodSecurity, admission denials, image pull problems) marked *sec*.
 - **Security Onion alerts on nodes and pods:** Suricata and detection-rule alerts whose source, destination or host is a node or pod.
@@ -655,7 +716,7 @@ Results are:
 - **fail**: becomes a **Fix list** item (`k8s-cis|<cluster>|<id>`) with how to fix it and the failing items. CIS results are configuration items, so they never show as endpoint findings or Open events.
 - **warn**: a list to review by hand, such as who holds cluster-admin.
 - **manual**: cannot be seen from the API. File permissions (1.1), etcd (2) and the kubelet (4) need node access, which the read-only account deliberately lacks. They are never reported as passed.
-- **accepted**: a failed check you accepted with a reason in **Settings → Endpoint policy → k8s → cis_accept**.
+- **accepted**: a failed check you accepted with a reason in **Settings → Endpoint policy → Endpoint findings → k8s → cis_accept**.
 
 Pods in namespaces labelled `pod-security.kubernetes.io/enforce=privileged` (CNI, storage, monitoring agents that need host access) are listed but do not fail the pod-security checks. The benchmark re-runs every 6 hours with the nightly collection, and **Run now** runs it at once (admins and defenders).
 
@@ -712,7 +773,7 @@ Settings that apply to everyone. Admins can change them; network defenders see t
 - **Auto-close:** how often the review job runs (hours and minutes, 30 min to 24 h, on a grid starting at 05:00 UTC), and two switches that move events the AI judged *expected* or *benign* to Checked automatically. Auto-close runs once right after a research note is stored (a **Send to research** click) and when you press **Run now**. Items you checked off yourself are untouched, an item you uncheck stays open, and an item reopens if a later verdict changes to something else (and closes again if the verdict later goes back to expected/benign). It also runs every 5 minutes. Your own **✅ Expected / 🟢 Benign / ⚠️ Suspicious** verdicts (📝 popover on any event) always apply, even with every switch off. **Reopen N auto-closed** restores what was closed.
   - **Guard rails** (below the switches) keep you in control. They only hold back AI verdicts; your own Expected / Benign always applies. Each change saves as soon as you make it (a box at once, a number when you leave the field) and the card shows **Saved ✓**; an out-of-range number shows **Not saved** and nothing changes.
     1. **Minimum event reviewer confidence** (default 0.8, 0 = off): an event reviewer *expected/benign* closes an event only at or above this confidence, or when a research note agrees. Lower-confidence events stay open with their 🟢 flair. The event reviewer gives low confidence when it is guessing without evidence.
-    2. **Never auto-close these categories**: tick the attack-type categories that always need a person: high-severity IDS signatures, threat-intel hits, admin access (admin sessions that are not allow-listed, new logins, auth failures, sudo errors, password SSH, UniFi admin from a new source), new devices, new exposure (new listening ports, more inbound sources), C2 / exfiltration signs, host tampering (memfd / fileless processes, changed binaries, new accounts, agent or Defender off), gateway threat blocks, or anything high/urgent. All but the last two are on by default. The AI still labels and annotates these events. A person's verdict closes them: one on the event itself, or an approved ✅ Expected / 🟢 Benign verdict whose **Applies to** artifacts the event shows (for example benign for every *newly-registered-domain*), as long as the event reviewer did not hold it back and no source calls the event suspicious. The check-off note then says which artifacts the verdict applies to.
+    2. **Never auto-close these categories**: tick the attack-type categories that always need a person: high-severity IDS signatures, threat-intel hits, admin access (admin sessions that are not allow-listed, new logins, auth failures, sudo errors, password SSH, UniFi admin from a new source), new devices, new exposure (new listening ports, more inbound sources), C2 / exfiltration signs, host tampering (memfd / fileless processes, changed binaries, agent or Defender off), gateway threat blocks, or anything high/urgent. All but the last two are on by default. The AI still labels and annotates these events. A person's verdict closes them: one on the event itself, or an approved ✅ Expected / 🟢 Benign verdict whose **Applies to** artifacts the event shows (for example benign for every *newly-registered-domain*), as long as the event reviewer did not hold it back and no source calls the event suspicious. The check-off note then says which artifacts the verdict applies to.
     3. **Hold a host after a suspicious event** (always on, 24 h): while an open event on a device (MAC, host name or host IP) was called suspicious or malicious, by the AI or by a person, and was seen in the last 24 hours, nothing else on that device is auto-closed. AI closures of that device's events active in the window are reopened, so you see the whole picture. Checking the suspicious event off (or marking it Expected / Benign) lifts the hold.
     4. **AI closures expire after N days** (default 7, 0 = never): when an AI-closed event shows up again after that, it reopens and closes again only on a verdict newer than the old closure. Your own closures never expire.
     The card shows how many events each rule holds back right now, which hosts are on hold, and examples. Rules 1 and 2 do not reopen what was closed before they were set; **Reopen N closed earlier that these rules would hold** does that on demand.
@@ -729,7 +790,7 @@ Network policy, endpoint policy, the known-benign list and your site values, edi
 
 ![Site settings with event_window_minutes, the one event-window setting](img/settings-event-window.webp)
 
-- **Four tabs:** *Network policy* (zones, device classes, sensitive and discovery ports, allowed flows), *Endpoint policy* (rules for endpoint findings: suspicious paths, processes, ports, trusted tools, admin sources, osquery expectations), *Known benign* (signatures, names, DNS and beacon domains the AI and the scoring treat as benign; the review job adds to it) and *Site* (your addresses, host names, URLs, display names, crown jewels).
+- **Three tabs:** *Network policy* (zones, device classes, sensitive and discovery ports, allowed flows), *Endpoint policy* (endpoint findings thresholds, admin sources, syslog patterns, osquery expectations) and *Site* (your addresses, host names, URLs, display names). Benign signatures and domains, IP names, honeypots, crown jewels, game ports and the endpoint rule lists (suspicious paths, command lines, ports, trusted tools...) are pinned notes on **Security → Pinned notes**.
 - **Device class definitions.** The *Device class definitions* card (Network policy) lists the classes a device can have: the built-in iot, camera, media, game, personal, work, server, k8s and infra, plus any you add, and an *unclassified* row for devices with no class.
   - **Add** a class with a name and **Behaves like**: the built-in class whose built-in rules it follows (IoT and cameras may not reach protected zones or use admin ports; IoT, camera, media and game devices are flagged for executable downloads and new TLS clients; the risk impact of the class). A new class starts with the alarm switches of the class it behaves like. Built-in classes always behave like themselves.
   - **Rename** a class by editing its name: every device in *device_classes* and every allow rule that uses it follows.
@@ -749,11 +810,9 @@ Network policy, endpoint policy, the known-benign list and your site values, edi
 
 - **Device classes show the learned host name.** Each MAC or IP key of *device_classes* has a drop-down of the defined classes and shows `learned: <name>` under the key, the host name Syn has learned for that device (from UniFi, DHCP or your device names), or `learned: —` if none. It is for display only and is not saved; the filter box matches it too.
 - **Each section is a card with a table.** Edit a cell in place, **+ Add row**, ✕ to remove a row, and use the filter box on long lists. Nested values (a list inside a table cell) are tables too. There is no Save button: a change is saved as soon as you leave the edited cell (or press Enter), add a key, or remove a row, and a green "✓ Saved" appears under the card. Settings that are single values sit in a **General** card.
-- **Validation.** The server refuses a section that would break a job: an invalid regular expression, an *allow* rule without a source and destination, a bad internal network range, or a known-benign table that isn't name → reason. A refused change is not saved: the reason appears in red under the card, and the cell stays as you typed it until you fix it.
-- **When it applies.** Jobs and the dashboard pick changes up within a few seconds, except values the dashboard reads only once at start (crown jewels and host IPs used by risk scoring), which need a dashboard restart.
+- **Validation.** The server refuses a section that would break a job: an invalid regular expression, an *allow* rule without a source and destination, a bad internal network range. A refused change is not saved: the reason appears in red under the card, and the cell stays as you typed it until you fix it.
+- **When it applies.** Jobs and the dashboard pick changes up within a few seconds, except values the dashboard reads only once at start (host IPs used by risk scoring), which need a dashboard restart.
 - **Notes.** The explanatory `_doc` text of each document is under **Notes on these settings** and can't be edited here.
-
-![Known benign tables on the Settings page](img/settings-known-benign.png)
 
 ### More → Audit log
 

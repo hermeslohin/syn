@@ -31,6 +31,7 @@ what a role can't use. Hiding a button is never the protection.
 | Mark alerts read | shared 🔔 for everyone | shared 🔔 for everyone | private marker, doesn't change anyone else's 🔔 |
 | AI pipeline configuration > Review limits: skip event-type pairs, set the event reviewer's time window, switch event classification, cap links per event, discard old verdicts | ✓ | ✓ | ✗ |
 | 🚫 Suppress findings, IDS signatures, segmentation flows and alerts; remove legacy alert mute rules (Alerts page) | ✓ | ✓ | ✗ |
+| Settings → Endpoint policy (policies: review / Elasticsearch / Velociraptor / alarms) and Devices → Device groups (members, rules, policy, sensitivity) (`/api/eppolicy`) | view + change | view only | ✗ |
 | Add / delete users, reset passwords, change roles, assign devices | ✓ | ✗ | ✗ |
 | Integrations (Elasticsearch, UniFi, web search, OpenCTI, Kubernetes, Velociraptor and its per-query switches): view and change | ✓ | ✗ | ✗ |
 | Audit log (More → Audit log): read, set its Elasticsearch key | ✓ | ✗ | ✗ |

@@ -1,0 +1,69 @@
+title: "Syn auditd - Login records or sudo log written by an unexpected program"
+id: bfb509af-0cbc-5db6-b008-54ed11007ff4
+status: experimental
+description: "utmp, wtmp, btmp, lastlog, faillock or the sudo log file changed by a program that does not normally write them (log tampering). Keyed on the CIS audit rule key 'session, logins, sudo_log_file' (cis-auditd.sh)."
+references:
+    - https://www.cisecurity.org/benchmark/ubuntu_linux
+author: Syn (Hermes)
+date: 2026-12-10
+tags:
+    - attack.defense-evasion
+    - attack.t1070.002
+logsource:
+    product: linux
+    service: auditd
+detection:
+    selection:
+        event.dataset: 'auditd_manager.auditd'
+        auditd.message_type: 'syscall'
+        tags:
+            - 'session'
+            - 'logins'
+            - 'sudo_log_file'
+    filter_0:
+        process.executable|endswith:
+            - '/sshd'
+            - '/sshd-session'
+            - '/login'
+            - '/systemd'
+            - '/systemd-logind'
+            - '/systemd-update-utmp'
+            - '/agetty'
+            - '/gdm-session-worker'
+            - '/lightdm'
+            - '/cockpit-session'
+            - '/sudo'
+            - '/su'
+            - '/faillock'
+            - '/unix_chkpwd'
+            - '/sshd-auth'
+            - '/screen'
+            - '/tmux'
+            - '/xrdp-sesman'
+            - '/logrotate'
+            - '/lastlog'
+            - '/lastlog2'
+            - '/runuser'
+            - '/cron'
+            - '/crond'
+            - '/polkitd'
+            - '/sddm-helper'
+    filter_1:
+        process.executable|startswith:
+            - '/usr/bin/dpkg'
+            - '/usr/bin/apt'
+            - '/usr/bin/apt-get'
+            - '/usr/bin/rpm'
+            - '/usr/bin/dnf'
+            - '/usr/bin/dnf5'
+            - '/usr/bin/yum'
+            - '/usr/libexec/packagekitd'
+            - '/usr/lib/snapd/snapd'
+            - '/snap/snapd/'
+            - '/usr/bin/unattended-upgrade'
+            - '/usr/bin/systemd-sysusers'
+            - '/usr/sbin/rpm'
+    condition: selection and not filter_0 and not filter_1
+falsePositives:
+    - Administrator activity
+level: high

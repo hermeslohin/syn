@@ -15,7 +15,7 @@ Each result: {id, section, title, status, level, detail, items[], scored}. statu
 Failed checks become findings "k8s-cis|<id>" (k8s.findings -> nightly host findings, Posture, the review job).
 
 run() -> {generated, version, url, summary{pass,fail,warn,manual,accepted}, results[]}; saved to store doc "k8s/cis".
-Tuning (Settings > Endpoint policy > k8s): cis_skip_namespaces (system namespaces left out of the workload checks,
+Tuning (Settings > Endpoint policy > Endpoint findings > k8s): cis_skip_namespaces (system namespaces left out of the workload checks,
 default kube-system, kube-public, kube-node-lease), cis_accept {id: reason}.
 """
 import os, re, sys, time

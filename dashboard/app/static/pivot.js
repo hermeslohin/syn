@@ -1,6 +1,6 @@
 // Pivot links: a 🔎 button on Security rows (baseline findings, IDS signatures, host findings, beacons, triage alarms,
 // gateway events) that opens a popover of deep links into Kibana Discover - and, for gateway events, the UniFi web app.
-// Base URLs come from /api/site (the site settings (Settings → Policy and Site): kibana_url, kibana_data_view, unifi_web_url, unifi_paths); never hard-coded.
+// Base URLs come from /api/site (the site settings (Settings → Endpoint policy): kibana_url, kibana_data_view, unifi_web_url, unifi_paths); never hard-coded.
 const PIV = new Map(), PIV_K = new Map();
 function pivotBtn(kind, item) {
   if (!SITE.kibana_url && !(kind === "gateway" && SITE.unifi_web_url)) return "";
@@ -89,7 +89,7 @@ const pivotCol = (kind) => ({ k: "_piv", t: "", cls: "askcell", fmt: (v, x) => p
       const ds = (d, extra, cols, ttl) => [ttl, kb(`event.dataset:${q(d)} and ${H}${extra || ""}`, t, cols)];
       let e = null;
       if (typ === "syslog") e = ds("system.syslog", "", COLS.host, `Syslog on ${h}`);
-      else if (/^(login-src|login-new|authfail|acct|sudo-err|sudo-susp)$/.test(typ)) {
+      else if (/^(login-src|login-new|authfail|sudo-err|sudo-susp)$/.test(typ)) {
         const ex = (typ.startsWith("login") || typ.startsWith("sudo-err")) && p[2] ? ` and user.name:${q(p[2])}` : "";
         const src = typ.startsWith("login") ? p[3] : typ === "authfail" ? p[2] : ""; e = ds("system.auth", ex + (src && /^[\d.:a-f]+$/i.test(src) ? ` and source.ip:${q(src)}` : ""), COLS.auth, `Auth log on ${h}`); }
       else if (/^(proc|exec-new|exec-sha)$/.test(typ)) e = ds("endpoint.events.process", p[2] ? ` and process.executable:${q(p[2])}` : "", COLS.proc, `Process events: ${p[2] || "?"} on ${h}`);

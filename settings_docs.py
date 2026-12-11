@@ -60,6 +60,16 @@ DOCS = {
                  "Add a rule when a flagged flow is legitimate; keep rules narrow (specific host and ports).",
     },
     "host_policy": {
+        "package_processes": "Moved to pinned notes (Security > Pinned notes > Endpoint rules) when setup.sh runs; the template only seeds them. Process names of package managers and system updaters (apt, dnf, buildah, podman...). Executables or file changes they cause are treated as expected software installs, not suspicious activity.",
+        "exec_allow_prefixes": "Moved to pinned notes (Security > Pinned notes > Endpoint rules) when setup.sh runs; the template only seeds them. Path prefixes of programs that may run for the first time without a 'new executable' finding (for example your own deploy directory). Empty by default.",
+        "memfd_allow": "Moved to pinned notes (Security > Pinned notes > Endpoint rules) when setup.sh runs; the template only seeds them. Programs allowed to run code from anonymous memory (memfd_create), which malware uses to avoid touching disk. Browsers and some runtimes do it legitimately; list their path prefixes here.",
+        "suspicious_exec_dirs": "Moved to pinned notes (Security > Pinned notes > Endpoint rules) when setup.sh runs; the template only seeds them. Directories where a running program is suspicious because normal software is not installed there (/tmp, /var/tmp, /dev/shm...). Executing from one is reported as Investigate.",
+        "suspicious_cmdline": "Moved to pinned notes (Security > Pinned notes > Endpoint rules) when setup.sh runs; the template only seeds them. Regular expressions (case-insensitive) matched against process command lines to catch reverse shells and download-and-run one-liners (/dev/tcp/, bash -i, nc -e, base64 -d | sh...). A match is Investigate. Invalid regexes are rejected when saving.",
+        "sensitive_paths": "Moved to pinned notes (Security > Pinned notes > Endpoint rules) when setup.sh runs; the template only seeds them. Files whose modification should be reported (SSH authorized_keys, sudoers, passwd/shadow, cron...). Wildcard patterns, case-insensitive; * matches any characters. Changes by package managers are marked as such.",
+        "net_suspicious_ports": "Moved to pinned notes (Security > Pinned notes > Endpoint rules) when setup.sh runs; the template only seeds them. Outbound connections to the internet on these ports (common backdoor, IRC, Tor and C2 ports such as 4444, 6667, 9001, 31337) are reported as Investigate.",
+        "trusted_tool_paths": "Moved to pinned notes (Security > Pinned notes > Endpoint rules) when setup.sh runs; the template only seeds them. Glob patterns for known tools installed in hidden directories (Hermes, LM Studio...). They skip the temp/hidden-path and interpreter-to-internet rules but are still covered by command-line, new-executable, hash-change and threat-feed rules.",
+        "service_parents": "Moved to pinned notes (Security > Pinned notes > Endpoint rules) when setup.sh runs; the template only seeds them. Regular expressions for executables of network or AI services (web servers, databases, inference APIs). If such a program starts a shell or downloader (see service_child_suspicious), that is Investigate: the main sign of an exploited service.",
+        "package_managed_prefixes": "Moved to pinned notes (Security > Pinned notes > Endpoint rules) when setup.sh runs; the template only seeds them. Directories whose contents are owned by the OS package manager (/usr/bin, /usr/sbin, /lib...). An executable outside them is 'unmanaged'; a changed file inside them without a package update is suspicious.",
         "admin_sources": "Machines (IP or IP prefix -> label) that are expected to log in to your hosts and administer them. "
                          "A first-seen login or failed login from a source in this list is Review; from an unlisted internal or external source it is Investigate. Put your admin workstations and jump hosts here.",
         "failure_threshold": "Number of failed logins from one internal source on one host, within the analysed window, before it is reported (default 8). "
@@ -69,21 +79,11 @@ DOCS = {
         "silent_min_prev": "A host is reported as 'stopped sending syslog' when it sent 0 events in this window but at least this many in the previous one (default 50). "
                            "The minimum stops hosts that are normally quiet from alerting.",
         "ack_days": "How many days an acknowledged host finding stays quiet (default 14). After that the finding comes back if the condition still exists, so accepted risks are re-reviewed.",
-        "package_processes": "Process names of package managers and system updaters (apt, dnf, buildah, podman...). Executables or file changes they cause are treated as expected software installs, not suspicious activity.",
-        "exec_allow_prefixes": "Path prefixes of programs that may run for the first time without a 'new executable' finding (for example your own deploy directory). Empty by default.",
-        "memfd_allow": "Programs allowed to run code from anonymous memory (memfd_create), which malware uses to avoid touching disk. Browsers and some runtimes do it legitimately; list their path prefixes here.",
-        "suspicious_exec_dirs": "Directories where a running program is suspicious because normal software is not installed there (/tmp, /var/tmp, /dev/shm...). Executing from one is reported as Investigate.",
-        "suspicious_cmdline": "Regular expressions (case-insensitive) matched against process command lines to catch reverse shells and download-and-run one-liners (/dev/tcp/, bash -i, nc -e, base64 -d | sh...). A match is Investigate. Invalid regexes are rejected when saving.",
-        "sensitive_paths": "Files whose modification should be reported (SSH authorized_keys, sudoers, passwd/shadow, cron...). Wildcard patterns, case-insensitive; * matches any characters. Changes by package managers are marked as such.",
         "syslog_patterns": "Kernel and system log messages worth alerting on. Each entry: name -> q (an Elasticsearch wildcard matched against the message, * = anything), sev (Investigate or Review) and watch (true = also checked by the 15-minute watcher, not only the nightly run). Add a pattern to catch a message you care about.",
-        "net_suspicious_ports": "Outbound connections to the internet on these ports (common backdoor, IRC, Tor and C2 ports such as 4444, 6667, 9001, 31337) are reported as Investigate.",
         "net_quiet_procs": "Programs whose connections to new destinations are not reported (browsers and updaters talk to constantly changing CDN addresses). Path prefixes. Shells, interpreters and temp-path binaries reaching the internet are still always reported.",
         "net_interpreter_ok": "Per host: interpreter programs (python, node...) whose internet web traffic is expected on that host, so 'interpreter opened an internet connection' is not raised. Format: host -> list of executable path prefixes. Empty = none expected.",
-        "trusted_tool_paths": "Glob patterns for known tools installed in hidden directories (Hermes, LM Studio...). They skip the temp/hidden-path and interpreter-to-internet rules but are still covered by command-line, new-executable, hash-change and threat-feed rules.",
         "trusted_script_dirs": "Glob patterns for working directories / script paths of your own automation. Network events from processes running there are dropped from host network analysis, so Syn's own collectors do not raise alerts.",
-        "service_parents": "Regular expressions for executables of network or AI services (web servers, databases, inference APIs). If such a program starts a shell or downloader (see service_child_suspicious), that is Investigate: the main sign of an exploited service.",
         "service_child_suspicious": "One regular expression naming child programs that a service should never start: shells, curl/wget, netcat, socat, telnet, base64... Used with service_parents.",
-        "package_managed_prefixes": "Directories whose contents are owned by the OS package manager (/usr/bin, /usr/sbin, /lib...). An executable outside them is 'unmanaged'; a changed file inside them without a package update is suspicious.",
         "osquery": "Rules for the osquery host-posture pack: package_managed_prefixes, max_uptime_days (flag hosts that have not rebooted for kernel updates, default 45), risky_exposed_ports (port -> why it is risky when listening on the LAN), sysctl_expect (kernel setting -> accepted values, severity and reason), host_exceptions (host -> {posture item: reason} to accept a known risk) and the ld_preload_allow / nopasswd_allow / deleted_allow lists of accepted items.",
         "k8s": "Kubernetes checks (Devices > Kubernetes, nightly report and 15-minute watcher; data from Security Onion only). "
                "signal_exempt: namespace -> {kinds, reason} for apps whose container logs legitimately contain attack or malware text "
@@ -93,12 +93,6 @@ DOCS = {
                "cis_accept: CIS benchmark id -> reason, for a failed check you accept (shown as accepted, no finding). "
                "cis_skip_namespaces: namespaces left out of the CIS workload checks (default kube-system, kube-public, kube-node-lease).",
         "endpoint_ips": "Maps an endpoint (Elastic Agent) host name to its LAN IP so host findings are tied to the right device for per-device alert subscriptions, risk scoring and the network map.",
-    },
-    "known_benign": {
-        "signatures": "Suricata alert names (substring match) you have judged harmless in your network, with the reason. They are shown as noise, not signal, in reports and the AI review. Only add a signature after you know exactly what generates it.",
-        "names": "Labels for IP addresses that are not in your DHCP inventory (gateways, VIPs, appliances), so they show a name instead of a bare address.",
-        "dns_domains": "Registered domains cleared of DNS-tunnelling suspicion (high-volume, high-entropy lookups that are legitimate, such as security products and reverse DNS). They are excluded from tunnel alarms.",
-        "beacon_domains": "Registered domains whose regular check-ins are expected (NTP, Apple, cloud IoT vendors, DNS-over-HTTPS). They are excluded from beaconing / C2 alarms. Subdomains match.",
     },
     "site": {
         "site_name": "Display name for this network, used in titles and reports.",
@@ -114,12 +108,9 @@ DOCS = {
         "unifi_console_ip": "LAN IP of the UniFi console. Syn reaches UniFi through the cloud API; this is for display and pivot links.",
         "home_wan": "Your home public IP. UniFi admin access from it, from internal addresses and from the VPN is expected; any other source is an alert.",
         "vpn_prefixes": "Address prefixes handed to VPN clients (for example '192.168.2.'). Admin access from them counts as expected.",
-        "honeypot_ips": "IPs of decoy hosts. Any connection to one is suspicious because nothing legitimate uses it.",
         "admin_workstations": "Free text naming your admin machines. It is inserted into advice such as 'restrict SSH to <these> with a firewall rule'.",
         "host_ips": "Endpoint host name -> IP, so Elastic Agent hosts without a device IP are tied to the right address for risk scoring. Changes need a dashboard restart.",
         "display_names": "IP -> friendly name shown instead of the DHCP name or the bare address (IP -> kube-1).",
-        "crown_jewels": "IP -> reason for your most important systems. They get the maximum impact (5) in risk scoring, so any weakness on them ranks highest. Changes need a dashboard restart.",
-        "game_ports": "Port -> name of game servers you run (25565 -> minecraft). Used to label that traffic as expected rather than unknown.",
         "vapid_contact": "Contact (mailto:you@example.com) sent to browser push services with web-push notifications. Not shown to anyone else.",
         "github_user": "GitHub user that ship.sh pushes to, and that the push guard refuses to leak into other places. Only needed if you publish a fork.",
         "github_repo": "GitHub repository (user/name) that ship.sh pushes to. Only needed if you publish a fork.",
@@ -175,7 +166,7 @@ def write_all():
         store.cfg_save(doc, d)
         out[doc] = n
         ex = os.path.join(HERE, {"policy": "policy.example.json", "host_policy": "host_policy.example.json",
-                                 "known_benign": "known_benign.example.json", "site": "site.example.json"}[doc])
+                                 "site": "site.example.json"}[doc])
         if os.path.exists(ex):
             e = json.load(open(ex))
             for k, t in m.items():

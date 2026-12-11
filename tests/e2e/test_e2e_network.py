@@ -48,7 +48,8 @@ store.jdump(raw, os.path.join(rng, RID + ".json"))
 store.jdump(F.analysis(F.SID), os.path.join(rng, RID + ".analysis.json"))
 store.jdump({"id": RID, "start": s, "end": e, "generated": e, "hours": 12}, os.path.join(rng, RID + ".meta.json"))
 store.jdump(F.zone_policy(device_classes={F.mac(2): "server"}), os.path.join(root, "policy.json"))
-store.jdump({"names": {"10.0.2.1": "core gw"}, "signatures": []}, os.path.join(root, "known_benign.json"))
+import sys; sys.path.insert(0, os.path.join(root, "dashboard", "app")); import kb  # noqa: E401,E702
+kb.add_host_note({"subject": "ip:10.0.2.1"}, "core gw", "role", author="user:e2e", flag="label")  # IP label: a pinned note flagged label
 store.registry_save({F.mac(2): {"mac": F.mac(2), "name": "Lab Server", "ips": [IP["server"]], "known": True,
                                 "first_seen": "2026-01-01", "last_seen": "2026-01-05"}})
 for gen, n in (("2026-01-04T12:00:00+00:00", 2), ("2026-01-05T12:00:00+00:00", 3)):
@@ -103,13 +104,13 @@ class NetworkPagesE2E(unittest.TestCase):
         self.assertEqual(self.admin.get(f"/api/snapshot?id={RID}")[1]["raw"]["internal"]["matrix"], MATRIX)
 
     def test_registry_and_history(self):
-        """/api/registry carries the zones, device classes, known-benign names and devices; /api/history the compact trend, oldest first.
+        """/api/registry carries the zones, device classes, IP labels (pinned notes flagged label) and devices; /api/history the compact trend, oldest first.
         REQ: NET-07, NET-08"""
         code, reg, _ = self.admin.get("/api/registry")
         self.assertEqual(code, 200)
         self.assertEqual(reg["policy"]["zones"], F.zone_policy()["zones"])
         self.assertEqual(reg["policy"]["device_classes"], {F.mac(2): "server"})
-        self.assertEqual(reg["known_benign"]["names"], {"10.0.2.1": "core gw"})
+        self.assertEqual(reg["ip_labels"], {"10.0.2.1": "core gw"})
         self.assertEqual(reg["devices_seen"][F.mac(2)]["ips"], [IP["server"]])
         code, hist, _ = self.admin.get("/api/history")
         self.assertEqual(code, 200)

@@ -91,7 +91,7 @@ def categories(eid, sev=""):
     if ((t == "f" and k in ("malicious-ja3", "internal-scan", "newly-registered-domain", "dns-new-resolver", "dns-doh"))
             or (t == "f" and k in ("beacon-new", "upload-spike") and s in HIGH) or (t == "iss" and k in ("ja3", "doh"))):
         out.add("c2_exfil")
-    if ((t == "hf" and k in ("proc", "exec-sha", "acct", "agent-off", "defend-pol", "hnet-interp"))
+    if ((t == "hf" and k in ("proc", "exec-sha", "agent-off", "defend-pol", "hnet-interp"))
             or (t == "hf" and k in ("file", "hnet-proc") and s in HIGH) or (t == "iss" and k in ("defend", "agent"))):
         out.add("host_tamper")
     if t == "gw" and "THREAT" in (p[2] if len(p) > 2 else "").upper():

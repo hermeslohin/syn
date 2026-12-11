@@ -27,7 +27,7 @@ class NoteExpiryTest(unittest.TestCase):
         """A new note gets its creation date and last-used date, and listings show when it expires (default 30 days).
         REQ: STO-15"""
         t0 = time.time()
-        nid = kb.add_host_note({"ip": "192.0.2.10"}, "test box", "role", author="user:alice")
+        nid = kb.add_host_note({"ip": "192.0.2.10"}, "test box", "role", author="ai")  # a person's note is pinned (never expires): STO-22
         n = kb.host_notes(["ip:192.0.2.10"])[0]
         self.assertEqual(n["id"], nid)
         self.assertGreaterEqual(n["ts"], t0)

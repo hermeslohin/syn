@@ -36,17 +36,27 @@ def load(p, d):
 
 
 POLICY = load(POL, {})
+import benignsig  # noqa: E402  endpoint findings rule lists are pinned notes now (Security > Pinned notes > Endpoint rules)
+
+
+def _rules(name, default):
+    """A rule list from pinned notes; the host_policy value only while no note holds it (before the migration ran)."""
+    return benignsig.policy_list(name, POLICY.get(name, default))
+
+
 ADMIN_SRC = POLICY.get("admin_sources", {})          # ip or prefix -> label
-PKG_PROCS = set(POLICY.get("package_processes", []))
-EXEC_ALLOW = POLICY.get("exec_allow_prefixes", [])
-SENSITIVE = POLICY.get("sensitive_paths", [])
-SUSP_CMD = [re.compile(p, re.I) for p in POLICY.get("suspicious_cmdline", [])]
-SUSP_DIRS = POLICY.get("suspicious_exec_dirs", ["/tmp/", "/var/tmp/", "/dev/shm/"])
+PKG_PROCS = set(_rules("package_processes", []))
+EXEC_ALLOW = _rules("exec_allow_prefixes", [])
+SENSITIVE = _rules("sensitive_paths", [])
+SUSP_CMD = [re.compile(p, re.I) for p in _rules("suspicious_cmdline", [])]
+SUSP_DIRS = _rules("suspicious_exec_dirs", ["/tmp/", "/var/tmp/", "/dev/shm/"])
 SYSLOG_PATTERNS = POLICY.get("syslog_patterns", {})  # name -> {"q": wildcard, "sev": ..., "watch": bool}
-TRUSTED = POLICY.get("trusted_tool_paths", [])        # fnmatch globs: known AI/dev tools living in hidden dirs
-SVC_PARENTS = [re.compile(x) for x in POLICY.get("service_parents", [r"/(httpd|nginx|php-fpm|java|postgres|mysqld)$"])]
+TRUSTED = _rules("trusted_tool_paths", [])        # fnmatch globs: known AI/dev tools living in hidden dirs
+SVC_PARENTS = [re.compile(x) for x in _rules("service_parents", [r"/(httpd|nginx|php-fpm|java|postgres|mysqld)$"])]
 SVC_CHILD = re.compile(POLICY.get("service_child_suspicious", r"/(ba|da|z|k|c)?sh$"))
-SYS_PREFIX = tuple(POLICY.get("package_managed_prefixes", ["/usr/bin/", "/usr/sbin/", "/bin/", "/sbin/", "/usr/lib", "/lib"]))
+SYS_PREFIX = tuple(_rules("package_managed_prefixes", ["/usr/bin/", "/usr/sbin/", "/bin/", "/sbin/", "/usr/lib", "/lib"]))
+MEMFD_ALLOW = _rules("memfd_allow", [])
+NET_BAD_PORTS = set(_rules("net_suspicious_ports", []))
 USER_WRITABLE = tuple(POLICY.get("user_writable_dirs", ["/home/", "/tmp/", "/var/tmp/", "/dev/shm/", "/run/user/"]))
 
 
@@ -231,12 +241,9 @@ def auth(minutes):
                                 "last": s["@timestamp"], "error": su.get("error")})
         e["count"] += 1
     out["sudo"] = list(sudo.values())
-    r = q(A, {"size": 200, "sort": [{"@timestamp": "desc"}], "query": {"bool": {"filter": [R, {"terms": {"process.name": [
-        "useradd", "usermod", "userdel", "passwd", "chpasswd", "gpasswd", "groupmod", "chage", "visudo"]}}]}},
-        "_source": ["@timestamp", "host.name", "process.name", "message"]})
-    out["account_changes"] = [{"at": h["_source"]["@timestamp"], "host": hn(h["_source"]["host"]["name"]),
-                               "process": h["_source"]["process"]["name"], "message": h["_source"].get("message", "")[:200]}
-                              for h in r["hits"]["hits"]]
+    # account changes (useradd, usermod, passwd, group / sudoers edits) are not checked here: the CIS auditd rules and the
+    # "Syn auditd" Sigma rules plus Elastic's "User or Group Creation/Modification" alert on them in Security Onion, and
+    # those alerts reach Syn as host|detect|... (docs/SECURITY_ONION.md section 4)
     return out
 
 
@@ -276,7 +283,7 @@ def processes(minutes):
             if rx.search(cmd):
                 why.append(f"cmdline matches /{rx.pattern}/")
                 break
-        if act == "memfd_create" and not any(exe.startswith(a) for a in POLICY.get("memfd_allow", [])):
+        if act == "memfd_create" and not any(exe.startswith(a) for a in MEMFD_ALLOW):
             why.append("memfd_create (fileless exec technique)")
         if any(rx.search(par) for rx in SVC_PARENTS) and SVC_CHILD.search(exe):
             why.append("shell/download tool spawned by a network or AI service")
@@ -405,7 +412,7 @@ def net_findings(net, base, feeds=None, watch=False):
     if not isinstance(net, dict) or "hosts" not in net:
         return F
     shells = re.compile(POLICY.get("net_suspicious_procs", r"/(ba|da|z|k|c)?sh$|/(nc|ncat|netcat|socat|telnet|perl|ruby|php|python[0-9.]*|node|osascript)$"))
-    bad_ports = set(POLICY.get("net_suspicious_ports", []))
+    bad_ports = NET_BAD_PORTS
     quiet = tuple(POLICY.get("net_quiet_procs", []))
     interps = re.compile(r"/(perl|ruby|php|python[0-9.]*|node|osascript)$")
     interp_ok = POLICY.get("net_interpreter_ok", {})  # host -> [exe prefixes] whose web traffic is expected
@@ -490,6 +497,13 @@ def net_findings(net, base, feeds=None, watch=False):
     return F
 
 
+def is_package_manager(exe):
+    """True only for a package-manager NAME running from a package-managed system path: a copy named 'apt' in /tmp or
+    a home directory is not trusted, so it cannot hide a sensitive-file change."""
+    exe = str(exe or "")
+    return os.path.basename(exe) in PKG_PROCS and exe.startswith(SYS_PREFIX) and not exe.startswith(USER_WRITABLE)
+
+
 def file_events(minutes):
     if not SENSITIVE:
         return []
@@ -504,7 +518,7 @@ def file_events(minutes):
         act = s["event"]["action"]
         out.append({"at": s["@timestamp"], "host": hn(s["host"]["name"]), "path": s["file"]["path"],
                     "action": act[0] if isinstance(act, list) else act, "process": exe,
-                    "user": (s.get("user") or {}).get("name"), "package_manager": os.path.basename(exe) in PKG_PROCS})
+                    "user": (s.get("user") or {}).get("name"), "package_manager": is_package_manager(exe)})
     return out
 
 
@@ -664,12 +678,6 @@ def findings(data, base, nightly=True):
                 add(f"authfail|{f['host']}|{src}", "Investigate" if ext or not src_label(src) else "Review",
                     f"{n} authentication failures on {f['host']} from {src_label(src) or 'unknown'} {src} "
                     f"(users {', '.join(f['users'])}; via {', '.join(f['processes'])})")
-    for c in au.get("account_changes", []):
-        m = c["message"]
-        if re.search(r"nologin|shell=/bin/false", m) and "new user" in m:
-            continue  # service accounts created by package installs
-        pri = "Investigate" if re.search(r"group '?(wheel|sudo|admin|docker|libvirt|kvm|root)'?|sudoers|UID=0\b", m) else "Review"
-        add(f"acct|{c['host']}|{m[:80]}", pri, f"Account change on {c['host']}: {c['process']}: {m}")
     for s in au.get("sudo", []):
         if s.get("error"):
             add(f"sudo-err|{s['host']}|{s['user']}", "Review", f"sudo refused on {s['host']} for {s['user']}: {s['error']} ({s['command'][:80]})")

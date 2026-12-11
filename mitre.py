@@ -63,8 +63,6 @@ RULES = [
     ("host", r"^login-new\|.*ssh", "observed", ["T1021.004", "T1078"], "first-seen SSH login"),
     ("host", r"^login-new\|.*cockpit", "observed", ["T1078"], "first-seen web console login"),
     ("host", r"^authfail\|", "observed", ["T1110"], "repeated authentication failures = brute force"),
-    ("host", r"^acct\|.*(wheel|sudo|admin|docker|libvirt|kvm|root)", "observed", ["T1098", "T1136.001"], "account added to a privileged group"),
-    ("host", r"^acct\|", "observed", ["T1136.001", "T1098"], "local account created/modified"),
     ("host", r"^sudo-susp\|", "observed", ["T1548.003", "T1059.004"], "suspicious command run via sudo"),
     ("host", r"^sudo-err\|", "observed", ["T1548.003"], "sudo refused (privilege-escalation attempt or typo)"),
     ("host", r"^proc\|.*memfd", "observed", ["T1620", "T1059"], "memfd_create = fileless / reflective code loading"),
@@ -180,19 +178,22 @@ def collect_ids(hours=24):
           "aggs": {"t": {"terms": {"field": "rule.metadata.mitre_technique_id", "size": 100}, "aggs": {
               "sig": {"terms": {"field": "rule.name", "size": 10}}, "src": {"terms": {"field": "source.ip", "size": 5}},
               "dst": {"terms": {"field": "destination.ip", "size": 5}}, "tac": {"terms": {"field": "rule.metadata.mitre_tactic_name", "size": 3}},
-              "sev": {"min": {"field": "rule.severity"}}}}}})
+              "sev": {"min": {"field": "rule.severity"}}, "last": {"max": {"field": "@timestamp"}}}}}})
     for b in r["aggregations"]["t"]["buckets"]:
         out["ids"].append({"technique": b["key"], "count": b["doc_count"], "tactics": [x["key"] for x in b["tac"]["buckets"]],
                            "min_severity": b["sev"]["value"], "signatures": {x["key"]: x["doc_count"] for x in b["sig"]["buckets"]},
-                           "src": [x["key"] for x in b["src"]["buckets"]], "dst": [x["key"] for x in b["dst"]["buckets"]]})
+                           "src": [x["key"] for x in b["src"]["buckets"]], "dst": [x["key"] for x in b["dst"]["buckets"]],
+                           "last": (b.get("last") or {}).get("value_as_string") or ""})
     for ix, key in (("logs-detections.alerts-so", "detections"), ("logs-endpoint.alerts-*", "defend")):
         try:
             r = q(ix, {"size": 0, "query": R, "aggs": {"t": {"terms": {"field": "threat.technique.id", "size": 50}, "aggs": {
                 "s": {"terms": {"field": "threat.technique.subtechnique.id", "size": 5}},
-                "n": {"terms": {"field": "rule.name", "size": 5}}, "h": {"terms": {"field": "host.name", "size": 5}}}}}})
+                "n": {"terms": {"field": "rule.name", "size": 5}}, "h": {"terms": {"field": "host.name", "size": 5}},
+                "last": {"max": {"field": "@timestamp"}}}}}})
             for b in (r.get("aggregations") or {}).get("t", {}).get("buckets", []):
                 out[key].append({"technique": b["key"], "subtechniques": [x["key"] for x in b["s"]["buckets"]], "count": b["doc_count"],
-                                 "rules": [x["key"] for x in b["n"]["buckets"]], "hosts": [x["key"] for x in b["h"]["buckets"]]})
+                                 "rules": [x["key"] for x in b["n"]["buckets"]], "hosts": [x["key"] for x in b["h"]["buckets"]],
+                                 "last": (b.get("last") or {}).get("value_as_string") or ""})
         except Exception as e:
             out[key + "_error"] = f"{type(e).__name__}: {e}"
     return out
@@ -205,7 +206,7 @@ def map_all(snap, analysis=None, triage=None, issues=None, acks=None):
     acks = acks or {}
     items, unmapped = [], []
 
-    def add(source, rel, ids, why, title, ref="", sev="", count=1, who="", native=False, acked=False):
+    def add(source, rel, ids, why, title, ref="", sev="", count=1, who="", native=False, acked=False, last=""):
         if rel == "n/a":
             return  # deliberately not an ATT&CK behaviour (health noise, or mapped natively elsewhere)
         ids = [i for i in ids if i]
@@ -213,7 +214,8 @@ def map_all(snap, analysis=None, triage=None, issues=None, acks=None):
             unmapped.append({"source": source, "title": title, "ref": ref})
             return
         items.append({"source": source, "relation": rel, "techniques": ids, "why": why, "title": title, "ref": ref,
-                      "severity": sev, "count": count, "who": who, "native": native, "acked": acked})
+                      "severity": sev, "count": count, "who": who, "native": native, "acked": acked,
+                      "last": str(last or "")})  # last seen (ISO; "" when the source has no time)
 
     # Suricata / detections / Defend - native ATT&CK metadata
     m = (snap or {}).get("mitre_ids") or {}
@@ -223,17 +225,17 @@ def map_all(snap, analysis=None, triage=None, issues=None, acks=None):
         top = sorted(x["signatures"].items(), key=lambda i: -i[1])
         add("ids", "observed", [x["technique"]], "Suricata rule metadata", top[0][0] if top else x["technique"],
             ref=", ".join(f"{k} ({v})" for k, v in top[:4]), sev=f"sev {int(x['min_severity'])}" if x.get("min_severity") else "",
-            count=x["count"], who=", ".join(x.get("src", [])[:3]), native=True)
+            count=x["count"], who=", ".join(x.get("src", [])[:3]), native=True, last=x.get("last"))
     for x in m.get("detections", []) + m.get("defend", []):
         add("detection", "observed", _norm_ids(x.get("subtechniques")) or _norm_ids(x.get("technique")), "detection rule metadata",
-            ", ".join(x.get("rules", [])[:3]) or x["technique"], count=x["count"], who=", ".join(x.get("hosts", [])), native=True)
+            ", ".join(x.get("rules", [])[:3]) or x["technique"], count=x["count"], who=", ".join(x.get("hosts", [])), native=True, last=x.get("last"))
 
     # network baseline findings
     for f in (analysis or {}).get("findings", []):
         key = f"{f.get('kind')}|{f.get('device')}|{f.get('detail', '')}"
         for rel, ids, why in rules_for("analysis", key):
             add("analysis", rel, ids, why, f"{f.get('kind')}: {f.get('detail', '')}"[:220], ref=f.get("kind"), sev=f.get("severity", ""),
-                who=f.get("device", ""), acked=False)
+                who=f.get("device", ""), acked=False, last=f.get("last_seen"))
         if not rules_for("analysis", key):
             unmapped.append({"source": "analysis", "title": f"{f.get('kind')}: {f.get('detail', '')}"[:160], "ref": f.get("kind")})
 
@@ -248,7 +250,7 @@ def map_all(snap, analysis=None, triage=None, issues=None, acks=None):
             if f["key"].startswith("defend|"):
                 continue  # Defend alerts carried natively via mitre_ids
             add("host", rel, ids, why, f["text"][:220], ref=f["key"], sev=f.get("priority", ""), who=f["key"].split("|")[1] if "|" in f["key"] else "",
-                acked=f["key"] in hk or bool(f.get("investigated")))
+                acked=f["key"] in hk or bool(f.get("investigated")), last=f.get("last_seen"))
 
     # fix-list issues
     ik = (acks.get("issue") or {})
@@ -259,7 +261,7 @@ def map_all(snap, analysis=None, triage=None, issues=None, acks=None):
             unmapped.append({"source": "issue", "title": i.get("title"), "ref": i.get("key")})
         for rel, ids, why in r:
             add("issue", rel, ids, why, i.get("title", ""), ref=i.get("key", ""), sev=i.get("severity", ""),
-                who=i.get("host") or i.get("ip") or "", acked=i.get("key") in ik)
+                who=i.get("host") or i.get("ip") or "", acked=i.get("key") in ik, last=i.get("last_seen"))
 
     # UniFi gateway: IDS/threat events + admin logins + config changes
     uf = (snap or {}).get("unifi") or {}
@@ -270,30 +272,32 @@ def map_all(snap, analysis=None, triage=None, issues=None, acks=None):
         msg = t.get("message") or ""
         if "BLOCKED" in k or "was blocked" in msg:
             continue  # firewall doing its job (policy drop), not an attack technique
-        g = grp.setdefault((t.get("src"), t.get("dst"), k), {"n": 0, "t": t})
+        g = grp.setdefault((t.get("src"), t.get("dst"), k), {"n": 0, "t": t, "last": ""})
         g["n"] += 1
+        g["last"] = max(g["last"], str(t.get("time") or ""))  # unifi.iso() times: one format, so string max is time order
     for (src, dst, k), g in grp.items():
         t = g["t"]
         for rel, ids, why in rules_for("unifi", f"ids {k} {t.get('message', '')}"):
             add("unifi", rel, ids, why, f"UniFi IPS: {t.get('message', '')}"[:200], ref=k, sev=t.get("severity", ""), count=g["n"],
-                who=f"{src} -> {t.get('dst_name') or dst}")
+                who=f"{src} -> {t.get('dst_name') or dst}", last=g["last"])
     adm = uf.get("admin") or {}
     seen = set()
     for l in adm.get("logins") or []:
         if l.get("unexpected_source") and l.get("ip") not in seen:
             seen.add(l.get("ip"))
             add("unifi", "observed", ["T1078", "T1133"], "gateway admin login from unexpected source",
-                f"UniFi admin login {l.get('admin', '')} from {l.get('ip', '')} {l.get('ip_name', '')}", who=l.get("ip", ""))
+                f"UniFi admin login {l.get('admin', '')} from {l.get('ip', '')} {l.get('ip_name', '')}", who=l.get("ip", ""), last=l.get("time"))
     for c in adm.get("changes") or []:
         if c.get("security_relevant") or c.get("unexpected_source"):
             add("unifi", "observed", ["T1686.002"], "security-relevant gateway config change (verify it was you)",
-                f"UniFi change: {c.get('section', '')} {c.get('object', '')} ({c.get('operation', '')})", who=c.get("admin") or "")
+                f"UniFi change: {c.get('section', '')} {c.get('object', '')} ({c.get('operation', '')})", who=c.get("admin") or "", last=c.get("time"))
 
     # triage alarms (LLM) - only if nothing else mapped the same thing; best effort, flagged as such
     ak = (acks.get("alarm") or {})
     for a in (triage or {}).get("alarms", []):
         for rel, ids, why in rules_for("alarm", a.get("title", "")):
-            add("alarm", rel, ids, why or "triage alarm keyword match", a.get("title", ""), sev=a.get("priority", ""), who=a.get("who", ""))
+            add("alarm", rel, ids, why or "triage alarm keyword match", a.get("title", ""), sev=a.get("priority", ""), who=a.get("who", ""),
+                last=a.get("last_seen") or a.get("time") or "")
 
     # roll up
     T = {}

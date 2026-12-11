@@ -1,0 +1,43 @@
+title: "Syn auditd - AppArmor or SELinux policy changed"
+id: cac01b2f-8b10-562a-a576-1eb91b75c26e
+status: experimental
+description: "Mandatory access control policy files changed outside a package manager. Keyed on the CIS audit rule key 'MAC-policy' (cis-auditd.sh)."
+references:
+    - https://www.cisecurity.org/benchmark/ubuntu_linux
+author: Syn (Hermes)
+date: 2026-12-10
+tags:
+    - attack.defense-evasion
+    - attack.t1562.001
+logsource:
+    product: linux
+    service: auditd
+detection:
+    selection:
+        event.dataset: 'auditd_manager.auditd'
+        auditd.message_type: 'syscall'
+        tags: 'MAC-policy'
+    filter_0:
+        process.executable|startswith:
+            - '/usr/bin/dpkg'
+            - '/usr/bin/apt'
+            - '/usr/bin/apt-get'
+            - '/usr/bin/rpm'
+            - '/usr/bin/dnf'
+            - '/usr/bin/dnf5'
+            - '/usr/bin/yum'
+            - '/usr/libexec/packagekitd'
+            - '/usr/lib/snapd/snapd'
+            - '/snap/snapd/'
+            - '/usr/bin/unattended-upgrade'
+            - '/usr/bin/systemd-sysusers'
+            - '/usr/sbin/rpm'
+            - '/usr/sbin/apparmor_parser'
+            - '/sbin/apparmor_parser'
+            - '/usr/sbin/semodule'
+            - '/usr/sbin/load_policy'
+            - '/usr/lib/snapd/'
+    condition: selection and not filter_0
+falsePositives:
+    - Administrator activity
+level: medium

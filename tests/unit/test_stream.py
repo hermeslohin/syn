@@ -28,8 +28,9 @@ def _clean():
 class FakeES:
     """Canned answers per index; raise= an index name whose search fails."""
 
-    def __init__(self, ids=(), syslog=None, defend=(), detect=(), fail=None):
+    def __init__(self, ids=(), syslog=None, defend=(), detect=(), fail=None, kibana=()):
         self.ids, self.syslog, self.defend, self.detect, self.fail = list(ids), syslog or {}, list(defend), list(detect), fail
+        self.kibana = list(kibana)
         self.calls = []
 
     def q(self, idx, body):
@@ -44,6 +45,8 @@ class FakeES:
             return {"hits": {"hits": [{"_source": s} for s in self.defend]}}
         if idx.startswith("logs-detections"):
             return {"hits": {"hits": [{"_source": s} for s in self.detect]}}
+        if idx.startswith(".alerts-security"):
+            return {"hits": {"hits": [{"_source": s} for s in self.kibana]}}
         return {}
 
 
@@ -64,6 +67,37 @@ def load_stream(es):
         sys.argv[:] = argv
     mod.q = es.q
     return mod
+
+
+class ElasticRuleAlerts(unittest.TestCase):
+    """streamchecks.elastic_rule_alerts(): Kibana detection-rule alerts become host|detect|<host>|<rule> alerts."""
+
+    def setUp(self):
+        _clean()
+
+    def tearDown(self):
+        _clean()
+
+    def test_flattened_alert_fields_grouped_and_closed_skipped(self):
+        """Alerts-as-data documents with flattened kibana.alert.* keys are grouped per host + rule; high = Investigate, the
+        file and process are in the text, closed alerts are excluded in the query, a failing index reports nothing.
+        REQ: EVW-09"""
+        doc = {"@timestamp": "2027-01-15T08:00:01Z", "kibana.alert.rule.name": "Sudoers File Activity", "kibana.alert.severity": "high",
+               "host": {"name": "web1"}, "file": {"path": "/etc/sudoers.d/x"}, "process": {"executable": "/usr/bin/tee"}}
+        es = FakeES(kibana=[doc, dict(doc, **{"@timestamp": "2027-01-15T08:00:05Z"})])
+        got = []
+        n = streamchecks.elastic_rule_alerts(es.q, {"range": {}}, lambda *a, **k: got.append((a, k)), acks=set())
+        self.assertEqual(n, 1)
+        self.assertEqual(got[0][0][0], "host|detect|web1|Sudoers File Activity")
+        t = got[0][0][1]
+        self.assertTrue(t.startswith("**Host ALERT:** Elastic detection rule on web1: Sudoers File Activity x2"), t)
+        self.assertIn("/etc/sudoers.d/x", t)
+        self.assertIn("/usr/bin/tee", t)
+        body = [b for i, b in es.calls if i.startswith(".alerts-security")][0]
+        self.assertEqual(body["query"]["bool"]["must_not"], [{"term": {"kibana.alert.workflow_status": "closed"}}])
+        self.assertEqual(streamchecks._dot({"kibana": {"alert": {"severity": "low"}}}, "kibana.alert.severity"), "low")
+        es2 = FakeES(fail=".alerts-security")
+        self.assertEqual(streamchecks.elastic_rule_alerts(es2.q, {"range": {}}, lambda *a, **k: None, acks=set()), 0)
 
 
 class StreamTick(unittest.TestCase):

@@ -233,7 +233,8 @@ class WatcherRulesTest(unittest.TestCase):
     def test_ids_severity1_and_malware_categories_raise_investigate(self):
         """A Suricata hit not on the known-benign list raises an investigate detection with source/destination and ATT&CK; a benign one is skipped.
         REQ: ALR-12"""
-        store.jdump({"signatures": {"ET INFO Benign Thing": "ok"}}, os.path.join(_env.REPO, "known_benign.json"))
+        import kb  # a pinned note marks the signature benign on the server only (Security > Pinned notes)
+        kb.add_host_note({"ip": IP["server"]}, "known noise from the server", "baseline", author="user:alice", benign_sig="ET INFO Benign Thing")
         es = FakeES(ids=[bk("ET MALWARE Test C2 Beacon", 3, src=[IP["laptop"]], dst=[EXT["bad"]], mt=["T1071"]),
                          bk("ET INFO Benign Thing seen", 9, src=[IP["server"]], dst=[EXT["cdn"]], mt=[])])
         run_watch(es)
@@ -297,7 +298,8 @@ class WatcherRulesTest(unittest.TestCase):
         import random
         rnd = random.Random(7)  # noqa: S311 - seeded test data (random-looking DNS labels), not crypto
         subs = ["".join(rnd.choice("abcdefghijklmnopqrstuvwxyz0123456789") for _ in range(40)) for _ in range(100)]
-        store.jdump({"dns_domains": ["allowed.example"]}, os.path.join(_env.REPO, "known_benign.json"))
+        import kb  # a pinned note on the domain clears it of DNS-tunnel suspicion for every device
+        kb.add_host_note({"dom": "allowed.example"}, "CDN with random labels", "baseline", author="user:alice", benign_dns=True)
         es = FakeES(tunnel=[bk("tunnel.example", 900, u={"value": 400}, al={"value": 40.0}, s=[IP["phone"]]),
                             bk("few.example", 900, u={"value": 149}, al={"value": 40.0}, s=[IP["phone"]]),
                             bk("allowed.example", 900, u={"value": 400}, al={"value": 40.0}, s=[IP["phone"]]),

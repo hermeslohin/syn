@@ -135,12 +135,14 @@ def _scan_rec(snaps, cur):
 
 def _beacon_rec(snaps, cur, benign):
     base = {"id": "beacon", "title": "Beacon detection", "current": {k: cur[k] for k in ("min_score", "unlabelled_min_score", "ignore_ports")}}
-    bdom = set(benign.get("beacon_domains") or [])
+    import benignsig
+    brs = benignsig.rules(kind="beacon")  # pinned notes clearing a domain's check-ins (replaced Known benign > beacon_domains)
     ign = set(cur["ignore_ports"])
     pairs = {}  # (src,dst,port) -> {"days": n, "score": max, "dom": str}
     for s in snaps:
         for c in (s.get("beacons") or {}).get("candidates", []):
-            if (c.get("domain") or "") in bdom or c["port"] == 123 or c["port"] in ign:
+            if (benignsig.dom_benign(c.get("name") or c.get("domain"), c["src"], brs) or benignsig.dom_benign(c.get("domain"), c["src"], brs)
+                    or c["port"] == 123 or c["port"] in ign):
                 continue
             p = pairs.setdefault((c["src"], c["dst"], c["port"]), {"days": 0, "score": 0.0, "dom": c.get("domain") or "", "port": c["port"]})
             p["days"] += 1
@@ -173,7 +175,7 @@ def _beacon_rec(snaps, cur, benign):
         notes.append(f"min_score {cur['min_score']:g} -> {ms:g}: borderline-regular pairs drop out.")
     after = sum(p["days"] for p in left.values() if p["score"] >= ms) / days
     if not changes:
-        return {**base, "status": "none", "events_now": round(n_day * days), "why": f"About {n_day:.1f} beacon candidates a day but no safe threshold change removes the noise; label the destinations (add to known benign) instead."}
+        return {**base, "status": "none", "events_now": round(n_day * days), "why": f"About {n_day:.1f} beacon candidates a day but no safe threshold change removes the noise; label the destinations instead (a pinned note on the domain or device that clears its check-ins)."}
     if "min_score" in changes and cur["unlabelled_min_score"] < ms:
         changes["unlabelled_min_score"] = ms
     return {**base, "status": "change", "changes": changes, "events_now": round(n_day * days), "events_after": round(after * days),
@@ -220,10 +222,13 @@ def _suggest_class(r, section, events_by_class, scoped, rec_fn):
             "why": f"{n} of {tot} findings come from class {cls}: change it for that class only and keep the rest as they are. " + alt["why"]}
 
 
-def recommend():
+def recommend(only=None):
+    """only = a device class (an Endpoint policy group): proposals for that class's devices alone, each written as the
+    class's own override (by_class[only]) - also for a class that has no override yet. Section-wide numbers and the
+    global spike_thresholds are left out then."""
     import extras
     pol = store.cfg_load("policy")
-    benign = store.cfg_load("known_benign")
+    benign = {}  # benign domains are pinned notes now (benignsig.py, read in _beacon_rec)
     hist = store.history_load()[-(WINDOW_DAYS + 1):]
     days = max(len(hist) - 1, 1)
     recs = []
@@ -233,6 +238,8 @@ def recommend():
     for h in hist:
         last.update(h.get("devices", {}))
     dcls = {d: _dev_class(pol, d, last.get(d)) for d in devs}
+    if only:
+        return _recommend_class(only, pol, benign, hist, days, devs, dcls)
     for rid, field, name, div, label in SERIES:
         def series_of(keep, field=field, div=div):
             out = []
@@ -310,10 +317,63 @@ def recommend():
             "note": "Recommendations only. Nothing is changed until you accept them."}
 
 
-def apply(accepted):
+def _recommend_class(cls, pol, benign, hist, days, devs, dcls):
+    import extras
+    recs = []
+    off = lambda sec, why: {"id": f"{sec}@{cls}", "title": why, "status": "off", "current": {}, "why": f"This rule does not run for class {cls} (its class filter), so there is nothing to tune.", "scope": cls}  # noqa: E731
+    for rid, field, name, div, label in SERIES:
+        if name is not None:
+            continue
+        u = extras._spike_section_cfg(rid, cls, pol)
+        if not u.get("applies", True):
+            recs.append(off(rid, label))
+            continue
+        ser = []
+        for dev in devs:
+            if dcls[dev] != cls:
+                continue
+            v = [(h["devices"][dev].get(field) or 0) / div for h in hist if dev in h.get("devices", {})]
+            if len(v) >= 2:
+                ser.append(v)
+        cur = {"min": u["min_mb"], "times_normal": u["times_normal"], "mad_factor": u["mad_factor"], "min_days": u["min_days"], "severity": u["severity"]}
+        r = _spike_rec(rid, label, ser, days, cur, BUDGET[rid])
+        r["unit"] = "MB"
+        if "changes" in r:
+            r["changes"] = {({"min": "min_mb"}.get(k, k)): v for k, v in r["changes"].items()}
+        r["current"] = {({"min": "min_mb"}.get(k, k)): v for k, v in r["current"].items()}
+        recs.append(_scoped_rec(r, rid, cls, u))
+    snaps = _daily_snaps()
+    ipc = extras.ip_classes(pol)
+    ccls = lambda ip: extras.class_of_ip(pol, ipc, ip)  # noqa: E731
+    sc = extras.scan_cfg(pol, cls)
+    if sc.get("applies", True) is False:
+        recs.append(off("scan_thresholds", "Internal scan"))
+    else:
+        cur = {k: v for k, v in sc.items() if k in DEFAULT_SCAN}
+        sub = [{**s, "internal": {"scans": [x for x in (s.get("internal") or {}).get("scans", []) if ccls(x["src"]) == cls]}} for s in snaps]
+        r = _scan_rec(sub, cur)
+        recs.append(_scoped_rec(r, "scan_thresholds", cls, cur))
+    bc = extras.beacon_cfg(pol, cls)
+    if bc.get("applies", True) is False:
+        recs.append(off("beacon", "Beaconing"))
+    else:
+        sub = [{**s, "beacons": {"candidates": [c for c in (s.get("beacons") or {}).get("candidates", []) if ccls(c["src"]) == cls]}} for s in snaps]
+        r = _beacon_rec(sub, bc, benign)
+        if "changes" in r:
+            r["changes"].pop("ignore_ports", None)
+            if not r["changes"]:
+                r = {**r, "status": "none", "changes": {}, "why": "Only an ignore_ports change would help, and that applies to every class."}
+        recs.append(_scoped_rec(r, "beacon", cls, bc))
+    for r in recs:
+        r.setdefault("target", {"section": r["id"].split("@")[0], "class": cls})
+    return {"window_days": days, "snapshots": len(snaps), "budget": BUDGET, "recommendations": recs, "class": cls,
+            "note": "Recommendations only, for this group's devices. Nothing is changed until you accept them."}
+
+
+def apply(accepted, only=None):
     """accepted = [{"id": rec id, "changes": {...}}]. Only values that the CURRENT recommendation still proposes are written
     (so a stale or tampered request cannot set anything else). Returns (applied ids, policy dict to validate+save)."""
-    cur = {r["id"]: r for r in recommend()["recommendations"] if r.get("status") == "change"}
+    cur = {r["id"]: r for r in recommend(only)["recommendations"] if r.get("status") == "change"}
     pol = store.cfg_load("policy")
     done = []
     for a in accepted or []:

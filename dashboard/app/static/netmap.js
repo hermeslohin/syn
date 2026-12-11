@@ -8,14 +8,14 @@ const NM_CLASS = {
 };
 const NM_ZONE_ORDER = ["servers", "ai", "k8s", "dmz", "vlan3", "vlan4", "vlan21", "other", "lan"];
 // Display names where the DHCP export only has an OS hostname (from the home-network-devices inventory)
-const NM_NAMES = new Proxy({}, { get: (_, ip) => (SITE.display_names || {})[ip] });  // display-name overrides from the site settings (Settings → Policy and Site)
+const NM_NAMES = new Proxy({}, { get: (_, ip) => (SITE.display_names || {})[ip] });  // display-name overrides from the site settings (Settings → Endpoint policy)
 const NM = { color: "risk", inactive: true, q: "", sel: null };
 
 function nmRiskColor(r) { return r >= 40 ? "#e06a5f" : r >= 20 ? "#e1a948" : r >= 8 ? "#e3b341" : "#6cc287"; }
 
 function nmHosts() {
   const raw = S.snap.raw, devs = raw.devices || {}, inv = raw.inventory_ips || {}, seen = S.reg.devices_seen || {};
-  const names = S.reg.known_benign?.names || {}, cls = S.reg.policy?.device_classes || {};
+  const names = S.reg.ip_labels || {}, cls = S.reg.policy?.device_classes || {};
   const risk = Object.fromEntries((S.risk?.hosts || []).filter((h) => h.ip).map((h) => [h.ip, h]));
   const iss = {}; for (const i of S.issues?.open || []) if (i.ip && !acked("issue", i)) iss[i.ip] = (iss[i.ip] || 0) + 1;
   const H = {};
@@ -49,7 +49,7 @@ function nmHosts() {
     h.risk = risk[h.ip]?.score || 0; h.rank = risk[h.ip]?.rank;
     h.issues = iss[h.ip] || 0;
     h.agent = (S.idx?.ipHosts?.[h.ip] || []).length > 0;
-    h.honeypot = (SITE.honeypot_ips || []).includes(h.ip);
+    h.honeypot = (S.reg.flags?.honeypot || []).includes(h.ip);  // pinned notes flagged honeypot (replaced the site setting)
     out.push(h);
   }
   return out;
@@ -66,7 +66,7 @@ function nmZones(hosts) {
     const hs = Z[z].sort((a, b) => (a.cls || "zz").localeCompare(b.cls || "zz") || String(a.name).localeCompare(String(b.name)));
     const cidr = zcfg[z] || "";
     const gw = cidr ? cidr.split("/")[0].replace(/\.0$/, ".1") : "";
-    return { id: z, cidr, gw, gwName: S.reg.known_benign?.names?.[gw] || "", hosts: hs, active: hs.filter((h) => h.active).length,
+    return { id: z, cidr, gw, gwName: S.reg.ip_labels?.[gw] || "", hosts: hs, active: hs.filter((h) => h.active).length,
       unknown: hs.filter((h) => !h.known).length, maxRisk: Math.max(0, ...hs.map((h) => h.risk)), issues: hs.reduce((s, h) => s + h.issues, 0) };
   });
 }

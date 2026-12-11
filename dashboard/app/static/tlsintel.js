@@ -19,7 +19,7 @@ const domNoteBtn = (name) => { const d = String(name || "").toLowerCase().replac
   return /^[a-z0-9_.-]+\.[a-z]{2,}$/.test(d) ? `<button type="button" class="extnote-btn" data-extdom="${esc(d)}" title="Notes on ${esc(d)}${String(name).startsWith("*.") ? " and its subdomains" : ""}"><i class="ic ic-note" aria-hidden="true"></i></button>` : ""; };
 const certLinks = (sha) => `${certNoteBtn(sha)}${window.artSearchBtn ? artSearchBtn("cert", sha) : ""} <a class="small" href="#/netnotes/${encodeURIComponent("cert:" + sha)}">notes page</a>`;
 
-// Rendered inside the DNS, TLS and IPs view (V.dns); #/tls deep-links there and scrolls to this section.
+// Rendered inside the Network artifacts view (V.dns); #/tls deep-links there and scrolls to this section.
 function tlsSection(el) {
   const T = S.snap.raw.tls || {};
   el.insertAdjacentHTML("beforeend", `<h1 id="tls-section" style="margin-top:28px;padding-top:14px;border-top:1px solid var(--border)">TLS: JA3 fingerprints &amp; certificates</h1><div class="sub">JA3 = TLS <b>client</b> fingerprint (which app/library opened the connection). JA3S = <b>server</b> response fingerprint. Certificates are every x509 cert Zeek saw in this window, matched to the internal clients that requested those names (SNI).</div>`);
@@ -208,7 +208,9 @@ V.threatintel = async (el, arg) => {
     card(`Malicious JA3 (${(T.malicious_ja3 || []).length})`, table(null, [{ k: "ja3", t: "JA3", fmt: (v) => `<a href="#" class="ti-q" data-q="${esc(v)}">${ja3Fmt(v)}</a>` }, { k: "malware", t: "Listed as", cls: "small" }, { k: "count", t: "Conns", num: true }, { k: "sources", t: "Clients", fmt: (v) => clientsHtml(v) }, { k: "servers", t: "SNI", cls: "small", fmt: (v) => esc((v || []).join(", ")) }], T.malicious_ja3 || [], { search: false }))));
   el.appendChild(card(`Malware / exploit-class IDS events (${malSigs.length})`, table(null, [{ k: "name", t: "Signature" }, { k: "category", t: "Category", cls: "small" }, { k: "severity", t: "Sev", num: true }, vdCol((x) => x.name && `ids|${x.name}`), { k: "count", t: "Alerts", num: true, bar: true, fmt: fn },
     { k: "src", t: "Sources", fmt: (v) => clientsHtml(v, 3), sort: (r) => Object.keys(r.src || {}).length }, { k: "dst", t: "Destinations", fmt: (v) => clientsHtml(v, 3), sort: (r) => Object.keys(r.dst || {}).length }, { k: "last", t: "Last", fmt: ft },
-    { k: "_", t: "Tuned benign?", fmt: (v, r) => { const kb = entries(S.reg.known_benign?.signatures).find(([k]) => r.name.toLowerCase().includes(k.toLowerCase())); return kb ? `<span class="badge sev-low" title="${esc(kb[1])}">yes</span>` : ""; } }], malSigs, { sort: "count" })));
+    { k: "_", t: "Tuned benign?", fmt: (v, r) => { const rs = (S.reg.benign_rules || []).filter((x) => r.name.toLowerCase().includes(String(x.sig).toLowerCase())); if (!rs.length) return "";
+      const every = rs.some((x) => x.ips == null), tip = rs.map((x) => `${x.ips == null ? "every device" : x.label || x.subject}: ${x.reason}`).join("\n");
+      return `<a href="#/pinned" class="badge sev-low" title="${esc(tip)}">${every ? "every device" : `${new Set(rs.map((x) => x.subject)).size} device${rs.length === 1 ? "" : "s"}`}</a>`; } }], malSigs, { sort: "count" })));
   const u = raw.unifi || {}, uth = [...(u.events?.threats || []), ...(u.threats_30d || [])];
   const seen = new Set(); const uthU = uth.filter((t) => { const k = t.time + t.message; if (seen.has(k)) return false; seen.add(k); return true; });
   el.appendChild(grid("g2",

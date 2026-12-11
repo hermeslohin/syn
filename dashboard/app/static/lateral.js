@@ -302,7 +302,7 @@ function lmDraw() { _lmDraw && _lmDraw(); }
 
 V.lateral = async (el, arg) => {
   if (arg) { LM.focus = arg; if (!["all", "admin"].includes(LM.filter)) LM.filter = "admin"; }
-  el.innerHTML = `<h1>Lateral movement</h1><div class="sub">Host-to-host connections inside the network only (internet hosts are never mapped), grouped by zone. Links are classified against the segmentation policy: policy violations, failed admin logins and refused admin connections, and internal scans are risky; admin access you've allowed in the network policy (Settings → Policy and Site) is shown separately. <a href="#/lateral?at=admin">Admin access ↓</a></div><div class="loading">Loading…</div>`;
+  el.innerHTML = `<h1>Lateral movement</h1><div class="sub">Host-to-host connections inside the network only (internet hosts are never mapped), grouped by zone. Links are classified against the segmentation policy: policy violations, failed admin logins and refused admin connections, and internal scans are risky; admin access you've allowed in the network policy (Settings → Endpoint policy) is shown separately. <a href="#/lateral?at=admin">Admin access ↓</a></div><div class="loading">Loading…</div>`;
   let D;
   // custom time range or extra periods from the header picker: query Elasticsearch for exactly those periods and combine them
   const per = (S.extra?.length || /^r\d/.test(S.snap.id)) && window.rangePeriods ? rangePeriods() : null, pkey = S.snap.id + "|" + (per ? per.map((r) => r.start + "~" + r.end).join(",") : "");
@@ -333,7 +333,7 @@ V.lateral = async (el, arg) => {
       { k: "level", t: "Risk", fmt: lmLevel, sort: (e) => Object.keys(LM_LEVELS).indexOf(e.level) }, { k: "score", t: "Score", num: true, bar: true },
       { k: "src", t: "From", fmt: (v) => lmNodeLink(D, v), sort: (e) => lmName(D, e.src) }, { k: "src_zone", t: "Zone" }, { k: "dst", t: "To", fmt: (v) => lmNodeLink(D, v), sort: (e) => lmName(D, e.dst) }, { k: "dst_zone", t: "Zone" },
       { k: "ports", t: "Risky ports / reason", cls: "small", fmt: (v) => v.filter((p) => p.level !== "normal").slice(0, 3).map((p) => `${p.port}/${p.proto} — ${esc(p.why)}`).join("<br>") || esc(v.slice(0, 4).map((p) => p.port + "/" + p.proto).join(", ")), sort: (e) => e.ports.length },
-      { k: "conns", t: "Conns", num: true, fmt: fn }, { k: "answered", t: "Answered", num: true, fmt: fn }, { k: "bytes", t: "Bytes", num: true, fmt: fb }], vis, { sort: "score", onclick: (e) => { LM.sel = { edge: e }; lmRenderPanel(D); window.scrollTo({ top: 0, behavior: "smooth" }); } })));
+      { k: "conns", t: "Conns", num: true, fmt: fn }, { k: "answered", t: "Answered", num: true, fmt: fn }, { k: "bytes", t: "Bytes", num: true, fmt: fb }, { k: "last", t: "Last seen", fmt: ft }], vis, { sort: "score", onclick: (e) => { LM.sel = { edge: e }; lmRenderPanel(D); window.scrollTo({ top: 0, behavior: "smooth" }); } })));
   };
   document.getElementById("lmFilter").onchange = (e) => { LM.filter = e.target.value; LM.sel = null; lmDraw(); };
   document.getElementById("lmGw").onchange = (e) => { LM.gateways = e.target.checked; lmDraw(); };

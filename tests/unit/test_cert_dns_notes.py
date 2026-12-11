@@ -1,4 +1,4 @@
-"""Unit tests for DNS, TLS and IPs notes: TLS certificates are artifacts with notes, domain notes reach events about their
+"""Unit tests for Network artifacts notes: TLS certificates are artifacts with notes, domain notes reach events about their
 subdomains, cert artifacts are attached to events naming a server the certificate was presented for, and an entry whose
 last note timed out is deleted."""
 import os, sys; sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__)))); import _env  # noqa: E401,E402

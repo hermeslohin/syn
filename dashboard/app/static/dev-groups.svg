@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Device groups">
+  <defs>
+    <linearGradient id="dgg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#f3dc8f"/>
+      <stop offset=".5" stop-color="#d4af5a"/>
+      <stop offset="1" stop-color="#9c7a2e"/>
+    </linearGradient>
+    <linearGradient id="dgh" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fff6d6" stop-opacity=".5"/>
+      <stop offset="1" stop-color="#fff6d6" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <!-- rounded badge -->
+  <rect x="3" y="3" width="58" height="58" rx="14" fill="url(#dgg)"/>
+  <rect x="7.5" y="7.5" width="49" height="49" rx="10.5" fill="#1b1608"/>
+  <path d="M7.5 18 A10.5 10.5 0 0 1 18 7.5 H46 A10.5 10.5 0 0 1 56.5 18 V22 C44 18.5 20 18.5 7.5 22 Z" fill="url(#dgh)"/>
+  <!-- three group rings (dashed boundary = a group), devices inside -->
+  <circle cx="32" cy="32" r="18" fill="none" stroke="url(#dgg)" stroke-width="1.8" stroke-dasharray="4 3"/>
+  <!-- laptop -->
+  <rect x="17" y="19" width="12" height="8" rx="1.2" fill="none" stroke="url(#dgg)" stroke-width="2"/>
+  <path d="M15 29.5 H31" stroke="url(#dgg)" stroke-width="2.2" stroke-linecap="round"/>
+  <!-- phone -->
+  <rect x="37" y="17.5" width="8" height="12.5" rx="1.8" fill="none" stroke="url(#dgg)" stroke-width="2"/>
+  <circle cx="41" cy="27.4" r="0.9" fill="url(#dgg)"/>
+  <!-- camera / IoT -->
+  <circle cx="32" cy="42" r="5.2" fill="none" stroke="url(#dgg)" stroke-width="2"/>
+  <circle cx="32" cy="42" r="1.9" fill="url(#dgg)"/>
+  <!-- links between members -->
+  <path d="M26 31.5 L30 37.5 M38 31.5 L34 37.5 M30 24 H36" stroke="url(#dgg)" stroke-width="1.5" stroke-linecap="round" opacity=".85"/>
+</svg>

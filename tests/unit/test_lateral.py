@@ -351,6 +351,16 @@ class MergePeriodsTests(unittest.TestCase):
         self.assertEqual(edge(one, A, B)["level"], "medium")
         self.assertEqual(edge(both, A, B)["level"], "high")
 
+    def test_last_seen_is_latest_flow(self):
+        """An edge's Last seen is the latest flow time across periods (sortable on phones); no times give "".
+        REQ: LAT-02, LAT-01"""
+        a = {"internal": {"flows": [dict(F.flow(A, B, 80), last="2026-12-08T10:00:00.000Z")]}}
+        b = {"internal": {"flows": [dict(F.flow(A, B, 80), last="2026-12-08T21:40:12.802Z"), dict(F.flow(A, B, 22), last="2026-12-08T12:00:00.000Z")]}}
+        g = lateral.build(*lateral.merge_periods([b, a]), F.zone_policy(), None)
+        self.assertEqual(edge(g, A, B)["last"], "2026-12-08T21:40:12.802Z")
+        self.assertEqual(lateral.later("", None), "")
+        self.assertEqual(lateral.later("2026-12-08T10:00:00+00:00", "2026-12-08T09:00:00Z"), "2026-12-08T10:00:00+00:00")
+
     def test_empty(self):
         """No periods give an empty but well-formed raw/analysis pair.
         REQ: LAT-02"""

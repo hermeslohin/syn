@@ -24,6 +24,7 @@ resolve() turns an IP / MAC / host name / domain into the canonical subject (IP 
 
 CLI (inside the dashboard container; host wrapper: netmon/enrich.sh kb ...):
   kb.py dump [FILTER]                    all host notes + event notes as JSON (optional subject/text substring filter)
+  kb.py seed-settings                    move settings lists that are notes now into pinned notes (setup.sh)
   kb.py put -                            {"model", "via", "host_notes": [...], "host_notes_delete": [ids]} from stdin
 """
 import json, os, re, sqlite3, sys, time
@@ -84,6 +85,14 @@ def _db():
     if "last_used" not in hh:  # last time an AI read the note for an event / host, or a person edited or reviewed it (expiry clock)
         c.execute("ALTER TABLE host_notes ADD COLUMN last_used REAL")
         c.execute("UPDATE host_notes SET last_used=? WHERE last_used IS NULL", (time.time(),))  # notes written before expiry existed get a full period
+    for col, decl in (("pinned", "REAL"), ("pinned_by", "TEXT"),  # pinned: kept for good - never expires, never consolidated (Pinned notes page)
+                      ("suggest", "TEXT NOT NULL DEFAULT ''"),  # the AI's reason for proposing to pin the note ('' = no proposal)
+                      ("benign_sig", "TEXT NOT NULL DEFAULT ''"),  # IDS signature (substring) this pinned note marks benign on its subject
+                      ("benign_beacon", "TEXT NOT NULL DEFAULT ''"),  # domain whose regular check-ins are expected from the subject (beacon detection)
+                      ("benign_dns", "TEXT NOT NULL DEFAULT ''"),  # domain cleared of DNS-tunnel suspicion for the subject
+                      ("flag", "TEXT NOT NULL DEFAULT ''")):  # honeypot / crown_jewel (a device) or game (a port): replaced the site settings
+        if col not in hh:
+            c.execute(f"ALTER TABLE host_notes ADD COLUMN {col} {decl}")
     have = {r[1] for r in c.execute("PRAGMA table_info(event_notes)")}
     for col, decl in (("status", "TEXT NOT NULL DEFAULT 'approved'"), ("role", "TEXT"), ("reviewed_by", "TEXT"), ("reviewed_at", "REAL"),
                       ("verdict", "TEXT NOT NULL DEFAULT ''"),  # verdict: a person's expected / benign / suspicious call (authoritative)
@@ -93,6 +102,14 @@ def _db():
                       ("ti_seen", "TEXT")):  # JSON {feeds, score}: the threat intel the event showed when the verdict was given
         if col not in have:  # older kb.db: every existing note was written by an admin/defender, so it stays approved
             c.execute(f"ALTER TABLE event_notes ADD COLUMN {col} {decl}")
+    for col in ("pinned", "pinned_by"):
+        if col not in have:
+            c.execute(f"ALTER TABLE event_notes ADD COLUMN {col} {'REAL' if col == 'pinned' else 'TEXT'}")
+    if c.execute("PRAGMA user_version").fetchone()[0] < 2:  # pinned notes arrive: every note a person already wrote is pinned
+        now = time.time()
+        c.execute("UPDATE host_notes SET pinned=?, pinned_by=substr(author, 6) WHERE author LIKE 'user:%' AND pinned IS NULL", (now,))
+        c.execute("UPDATE event_notes SET pinned=?, pinned_by=author WHERE status='approved' AND pinned IS NULL AND expires_at IS NULL", (now,))
+        c.execute("PRAGMA user_version=2")
     return c
 
 
@@ -455,6 +472,24 @@ def resolve(ip=None, mac=None, host=None, dom=None, subject=None, reg=None):
             if ak in ART_KINDS and av and len(av) <= 300 and "\n" not in av and valid_art(ak, av):
                 av = av.lower() if ak in ("ip", "dns", "cert") else av
                 return f"art:{ak}:{av}", f"{ak} {av}"
+        if k == "sig" and v.strip():  # an IDS signature itself (a note that holds on every device): sig:<signature name or part of it>
+            return "sig:" + clean_sig(v), "signature " + clean_sig(v)
+        if k in ("exe", "path", "cmd"):  # a program (name, path, prefix or glob), a file / directory path or glob, a command-line regex
+            v = v.strip()
+            if not v or len(v) > 300 or "\n" in v:
+                raise ValueError(f"bad {k} {v!r} (one line, at most 300 characters)")
+            if k == "cmd":
+                try:
+                    re.compile(v)
+                except re.error as e:
+                    raise ValueError(f"bad regular expression {v!r}: {e}") from None
+            return f"{k}:{v}", {"exe": "program ", "path": "path ", "cmd": "command line /"}[k] + v + ("/" if k == "cmd" else "")
+        if k == "port":  # a service port (e.g. a game server you run): port:<number>[/<tcp|udp>]
+            m = re.fullmatch(r"(\d{1,5})(?:/(tcp|udp))?", v.strip().lower())
+            if not m or not 0 < int(m.group(1)) < 65536:
+                raise ValueError(f"bad port {v!r} (use port:<1-65535>[/tcp|udp])")
+            pv = f"{int(m.group(1))}/{m.group(2) or 'tcp'}"
+            return "port:" + pv, "port " + pv
         if k == "pod":  # the object that creates pods: pod:<cluster>/<namespace>/<kind>/<name>; notes apply to all its pods
             parts = v.strip().lower().split("/")
             if len(parts) == 4 and parts[2] in OWNER_KINDS and all(_K8S_NAME.match(x) for x in (parts[0], parts[1], parts[3])):
@@ -463,7 +498,7 @@ def resolve(ip=None, mac=None, host=None, dom=None, subject=None, reg=None):
                 parts[2] = stable_pod(parts[2])
                 return "pod:" + "/".join(parts), f"pod {parts[1]}/{parts[2]} ({parts[0]})"
             raise ValueError(f"bad pod subject {s!r} (use pod:<cluster>/<namespace>/<kind>/<name>, kind one of {', '.join(OWNER_KINDS)})")
-        raise ValueError(f"bad subject {s!r} (use mac:<mac>, ip:<ip>, net:<cidr>, host:<name>, dom:<domain>, pod:<cluster>/<namespace>/<kind>/<name> or art:<kind>:<value>)")
+        raise ValueError(f"bad subject {s!r} (use mac:<mac>, ip:<ip>, net:<cidr>, host:<name>, dom:<domain>, sig:<IDS signature>, port:<n>/<proto>, exe:<program>, path:<path>, cmd:<regex>, pod:<cluster>/<namespace>/<kind>/<name> or art:<kind>:<value>)")
     if dom:
         d = str(dom).strip().lower().rstrip(".")
         d = d[2:] if d.startswith("*.") else d  # *.example.com = example.com: a domain note covers all its subdomains
@@ -555,7 +590,12 @@ def subjects_for_ip(ip, reg=None):
 
 
 # ---------------------------------------------------------------- host notes
-_COLS = ("id", "subject", "label", "category", "text", "author", "model", "via", "ts", "updated", "status", "reviewed_by", "reviewed_at", "last_used")
+_COLS = ("id", "subject", "label", "category", "text", "author", "model", "via", "ts", "updated", "status", "reviewed_by", "reviewed_at", "last_used",
+         "pinned", "pinned_by", "suggest", "benign_sig", "benign_beacon", "benign_dns", "flag")
+_HN_SEL = ("SELECT id, subject, label, category, text, author, model, via, ts, updated, status, reviewed_by, reviewed_at, last_used, "
+           "pinned, pinned_by, suggest, benign_sig, benign_beacon, benign_dns, flag FROM host_notes ")  # = _COLS (asserted below)
+if _HN_SEL.split("SELECT ", 1)[1].split(" FROM", 1)[0].replace(" ", "").split(",") != list(_COLS):
+    raise RuntimeError("kb._HN_SEL must list exactly _COLS")
 
 
 def _expiry(notes, days=None):
@@ -563,7 +603,7 @@ def _expiry(notes, days=None):
     days = expire_days() if days is None else days
     for n in notes:
         base = n.get("last_used") or n.get("updated") or n.get("ts")
-        n["expires"] = float(base) + days * 86400 if days and base else None
+        n["expires"] = float(base) + days * 86400 if days and base and not n.get("pinned") else None  # a pinned note never expires
     return notes
 
 
@@ -589,7 +629,7 @@ def purge_expired(now=None):
         return []
     cut = (time.time() if now is None else now) - days * 86400
     with _db() as c:
-        gone = c.execute("SELECT id, subject FROM host_notes WHERE coalesce(last_used, updated, ts, 0) < ?", (cut,)).fetchall()
+        gone = c.execute("SELECT id, subject FROM host_notes WHERE coalesce(last_used, updated, ts, 0) < ? AND pinned IS NULL", (cut,)).fetchall()
         for nid, _s in gone:
             c.execute("DELETE FROM note_artifacts WHERE note_id=?", (nid,))
             c.execute("DELETE FROM host_notes WHERE id=?", (nid,))
@@ -604,7 +644,7 @@ _purged = {"t": 0.0}
 
 
 def purge_due(every=60):
-    """purge_expired() at most once a minute: the DNS, TLS and IPs lists call it so an entry whose last note just timed out
+    """purge_expired() at most once a minute: the Network artifacts lists call it so an entry whose last note just timed out
     disappears at once instead of waiting for the hourly sweep."""
     if time.time() - _purged["t"] >= every:
         try:
@@ -646,10 +686,16 @@ def host_notes(subjects=None, q="", ai=False):
     return _expiry(out)
 
 
-def add_host_note(subject_spec, text, category="other", author="", model="", via="", note_id=None, reg=None):
+def add_host_note(subject_spec, text, category="other", author="", model="", via="", note_id=None, reg=None, benign_sig=None, suggest=None,
+                  benign_beacon=None, benign_dns=None, flag=None):
     """Add a host note, or replace note `note_id` when given. subject_spec: {ip|mac|host|dom|subject}; an edit with no
     subject keeps the note's own. A person may edit any note, the AI's included: the edited note becomes theirs
-    (author user:<name>, authoritative) and the AI may no longer change or delete it."""
+    (author user:<name>, authoritative) and the AI may no longer change or delete it. A person's note is pinned (kept for
+    good). benign_sig: an IDS signature (substring) the note marks benign on its subject (sig:<name> = on every device);
+    it only counts once the note is pinned. benign_beacon / benign_dns: a domain (subdomains match) whose regular check-ins
+    / high-volume lookups are expected from the subject (a dom: note: from every device; True there = its own domain);
+    also only once pinned. flag (a person only): honeypot / crown_jewel on a device or IP, game on a port (port:<n>/<proto>).
+    suggest: the AI's reason for proposing the note for pinning (AI notes only)."""
     if note_id and not any(subject_spec.get(k) for k in ("ip", "mac", "host", "dom", "subject")):
         with _db() as c:
             r = c.execute("SELECT subject FROM host_notes WHERE id=?", (int(note_id),)).fetchone()
@@ -663,27 +709,283 @@ def add_host_note(subject_spec, text, category="other", author="", model="", via
     cat = str(category or "other").lower()
     cat = cat if cat in CATEGORIES else "other"
     now = time.time()
+    person = is_person_note(author)
+    bsig = None if benign_sig is None else clean_sig(benign_sig)
+    if subj.startswith("sig:") and not bsig and benign_sig is None and not note_id and person:
+        bsig = subj[4:]  # a person's note on a signature itself marks it benign everywhere
+    if bsig and not person and subj.split(":", 1)[0] not in ("mac", "ip", "host"):
+        raise ValueError("the AI may mark a signature benign only on one device (mac / ip / host), never network-wide or on a range")
+    if bsig and subj.split(":", 1)[0] in ("dom", "art", "pod"):
+        raise ValueError("a benign IDS signature goes on a device, IP / range, endpoint or the signature itself (sig:), not on a domain or artifact")
+    kind = subj.split(":", 1)[0]
+    bdom = {}
+    for col, v in (("benign_beacon", benign_beacon), ("benign_dns", benign_dns)):
+        if v is None:
+            continue
+        if v is True or (kind == "dom" and v and str(v).strip().lower() in ("1", "true", "yes", subj[4:])):
+            v = subj[4:] if kind == "dom" else ""
+        bdom[col] = clean_dom(v)
+        if bdom[col] and kind not in ("mac", "ip", "host", "net", "dom"):
+            raise ValueError("a benign beacon / DNS domain goes on a device, IP / range, endpoint or the domain itself (dom:)")
+        if bdom[col] and not person and kind not in ("mac", "ip", "host"):
+            raise ValueError("the AI may mark a domain benign only for one device (mac / ip / host), never network-wide or for a range")
+        if bdom[col] and kind == "dom" and bdom[col] != subj[4:]:
+            raise ValueError("a domain note can only clear its own domain")
+    if flag is not None:
+        flag = str(flag or "").strip().lower()
+        if flag and flag not in FLAGS:
+            raise ValueError(f"flag must be one of {', '.join(FLAGS)}")
+        if flag and not person:
+            raise ValueError("only a person may flag a note (honeypot, crown jewel, game port, endpoint findings rule)")
+        if flag and kind not in FLAGS[flag]:
+            raise ValueError(f"a {flag.replace('_', ' ')} note goes on {' / '.join(FLAGS[flag])}")
+        bdom["flag"] = flag
+    sug = "" if person or not suggest else str(suggest).strip()[:300]
     with _db() as c:
+        if sug and c.execute("SELECT count(*) FROM host_notes WHERE suggest != '' AND pinned IS NULL").fetchone()[0] >= SUGGEST_MAX_OPEN:
+            sug = ""  # enough proposals are waiting for a person
         if note_id:
-            r = c.execute("SELECT subject, status, author FROM host_notes WHERE id=?", (int(note_id),)).fetchone()
+            r = c.execute("SELECT subject, status, author, pinned, benign_sig FROM host_notes WHERE id=?", (int(note_id),)).fetchone()
             if not r:
                 raise ValueError(f"note {note_id} not found")
             if author == "ai" and r[1] in ("approved", "rejected"):
                 raise ValueError(f"note {note_id} was {r[1]} by a person: the AI may not change it")
             if author == "ai" and is_person_note(r[2]):
                 raise ValueError(f"note {note_id} was written or edited by a person: the AI may not change it")
-            c.execute("UPDATE host_notes SET subject=?, label=?, category=?, text=?, author=?, model=?, via=?, updated=?, last_used=?, status=CASE WHEN ?='ai' THEN status ELSE '' END WHERE id=?",
-                      (subj, label, cat, text, author, model, via, now, now, author, int(note_id)))
+            if author == "ai" and r[3]:
+                raise ValueError(f"note {note_id} is pinned: the AI may not change it")
+            pin = r[3] or (now if person else None)
+            c.execute("UPDATE host_notes SET subject=?, label=?, category=?, text=?, author=?, model=?, via=?, updated=?, last_used=?, "
+                      "status=CASE WHEN ?='ai' THEN status ELSE '' END, pinned=?, pinned_by=CASE WHEN pinned IS NULL AND ? IS NOT NULL THEN ? ELSE pinned_by END, "
+                      "benign_sig=?, suggest=CASE WHEN ? != '' THEN ? WHEN ? THEN '' ELSE suggest END WHERE id=?",
+                      (subj, label, cat, text, author, model, via, now, now, author, pin, pin, str(author)[5:] if person else "",
+                       r[4] if bsig is None else bsig, sug, sug, person, int(note_id)))
+            for col, v in bdom.items():
+                c.execute(_BDOM_SET[col], (v, int(note_id)))
             _index(c, int(note_id), subj, text)
             return int(note_id)
-        n = c.execute("SELECT count(*) FROM host_notes WHERE subject=?", (subj,)).fetchone()[0]
+        n = c.execute("SELECT count(*) FROM host_notes WHERE subject=? AND pinned IS NULL", (subj,)).fetchone()[0]  # pinned notes do not count
         cap = max_per_subject()
-        if n >= cap:
+        if n >= cap and not person:
             raise ValueError(f"{subj} already has {n} notes (limit {cap}) - update or delete old ones instead of adding")
-        cur = c.execute("INSERT INTO host_notes (subject, label, category, text, author, model, via, ts, updated, last_used) VALUES (?,?,?,?,?,?,?,?,?,?)",
-                        (subj, label, cat, text, author, model, via, now, now, now))
+        cur = c.execute("INSERT INTO host_notes (subject, label, category, text, author, model, via, ts, updated, last_used, pinned, pinned_by, suggest, benign_sig) "
+                        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (subj, label, cat, text, author, model, via, now, now, now, now if person else None, str(author)[5:] if person else None, sug, bsig or ""))
+        for col, v in bdom.items():
+            c.execute(_BDOM_SET[col], (v, cur.lastrowid))
         _index(c, cur.lastrowid, subj, text)
         return cur.lastrowid
+
+
+# ---------------------------------------------------------------- pinned notes
+# A pinned note is kept for good: the expiry sweep never deletes it, the nightly consolidation never merges or rewrites it,
+# and the AI may not change or delete it. Every note a person writes is pinned; an AI note is pinned when a person accepts
+# the AI's proposal (suggest) on Security > Pinned notes. A pinned note with benign_sig marks that IDS signature benign on
+# the note's subject (a device, an IP / range, an endpoint, or sig:<name> = every device) - this replaced the global
+# "Known benign" signature list.
+SIG_MAX = 200
+SIG_MIN = 6
+SUGGEST_MAX_OPEN = 40  # most open AI proposals at a time (oldest are not replaced; the AI stops proposing until people decide)
+KIND_OF = {"mac": "host", "ip": "host", "host": "host", "net": "host", "pod": "host", "dom": "domain", "art": "artifact", "sig": "signature", "port": "artifact", "exe": "executable", "path": "artifact", "cmd": "artifact"}
+
+
+def clean_sig(v):
+    """An IDS signature name (or the part of it a note matches) - one line, trimmed, at most SIG_MAX characters."""
+    v = re.sub(r"\s+", " ", str(v or "")).strip()
+    if not v:
+        return ""
+    if len(v) > SIG_MAX or len(v) < SIG_MIN:
+        raise ValueError(f"signature must be {SIG_MIN}-{SIG_MAX} characters of the alert name (a shorter one would match almost every alert)")
+    return v
+
+
+BDOM_COLS = ("benign_beacon", "benign_dns", "flag")
+_BDOM_SET = {"benign_beacon": "UPDATE host_notes SET benign_beacon=? WHERE id=?",  # one fixed statement per column
+             "benign_dns": "UPDATE host_notes SET benign_dns=? WHERE id=?",
+             "flag": "UPDATE host_notes SET flag=? WHERE id=?"}
+FLAGS = {"label": ("ip", "mac"), "honeypot": ("ip", "mac"), "crown_jewel": ("ip", "mac", "host"), "game": ("port",),  # flag -> subject kinds it may sit on
+         # endpoint findings rules (replaced the host_policy lists of the same name; hosts.py / osq.py read them via benignsig.policy_list)
+         "package_processes": ("exe",), "package_managed_prefixes": ("path",), "memfd_allow": ("exe", "path"),
+         "exec_allow_prefixes": ("exe", "path"), "trusted_tool_paths": ("exe", "path"), "suspicious_exec_dirs": ("path",),
+         "sensitive_paths": ("path",), "suspicious_cmdline": ("cmd",), "service_parents": ("cmd",), "net_suspicious_ports": ("port",)}
+RULE_FLAGS = ("package_processes", "package_managed_prefixes", "memfd_allow", "exec_allow_prefixes", "trusted_tool_paths",
+              "suspicious_exec_dirs", "sensitive_paths", "suspicious_cmdline", "service_parents", "net_suspicious_ports")
+FLAG_TEXT = {"label": "Name for this address (shown in alerts and maps)", "honeypot": "Honeypot (any connection to it is suspicious)", "crown_jewel": "Crown jewel (maximum impact in risk scoring)",
+             "game": "Game server port (expected traffic)", "package_processes": "Package manager / updater process",
+             "package_managed_prefixes": "Package-managed system path", "memfd_allow": "May run code from anonymous memory (memfd)",
+             "exec_allow_prefixes": "May run for the first time without a new-executable finding", "trusted_tool_paths": "Trusted tool path",
+             "suspicious_exec_dirs": "Suspicious place to run a program from", "sensitive_paths": "Sensitive file (changes are reported)",
+             "suspicious_cmdline": "Suspicious command line (regular expression)", "service_parents": "Service that should not spawn shells (regular expression)",
+             "net_suspicious_ports": "Suspicious outbound port"}
+
+
+def clean_dom(v):
+    """A domain a note clears (lowercase, no leading *. or trailing dot); '' = none. Raises on anything that is not a domain."""
+    d = str(v or "").strip().lower().rstrip(".")
+    d = d[2:] if d.startswith("*.") else d
+    if not d:
+        return ""
+    if not _DOM.match(d):
+        raise ValueError(f"bad domain {v!r}")
+    return d
+
+
+def note_kind(subject):
+    """host / domain / artifact / signature / event - which list a note shows up in on Pinned notes."""
+    k = str(subject or "").split(":", 1)[0]
+    if k == "art" and str(subject).split(":")[1] in ("process", "file", "hash"):
+        return "executable"
+    return KIND_OF.get(k, "host")
+
+
+def note_subject(note_id):
+    """The subject of host note note_id ('' when there is none or the id is not a number)."""
+    try:
+        nid = int(note_id)
+    except (TypeError, ValueError):
+        return ""
+    with _db() as c:
+        r = c.execute("SELECT subject FROM host_notes WHERE id=?", (nid,)).fetchone()
+    return r[0] if r else ""
+
+
+_NOTE_COLS_SQL = {"flag": "SELECT flag FROM host_notes WHERE id=?",
+                  "subject, benign_beacon, benign_dns": "SELECT subject, benign_beacon, benign_dns FROM host_notes WHERE id=?"}
+
+
+def _note_cols(note_id, cols):
+    try:
+        nid = int(note_id)
+    except (TypeError, ValueError):
+        return None
+    with _db() as c:
+        return c.execute(_NOTE_COLS_SQL[cols], (nid,)).fetchone()
+
+
+SEED_KIND = {"package_processes": "exe", "memfd_allow": "exe", "exec_allow_prefixes": "exe", "trusted_tool_paths": "exe",
+             "package_managed_prefixes": "path", "suspicious_exec_dirs": "path", "sensitive_paths": "path",
+             "suspicious_cmdline": "cmd", "service_parents": "cmd", "net_suspicious_ports": "port"}
+
+
+def seed_settings(author="user:setup"):
+    """Move the endpoint findings rule lists (host_policy) and site honeypot_ips / crown_jewels / game_ports into pinned
+    flagged notes, then drop them from the settings (setup.sh runs this after loading the *.example.json templates).
+    Idempotent: a list that already has notes is only dropped from the settings. -> {list: notes added}."""
+    out = {}
+    with _db() as c:
+        have = {r[0] for r in c.execute("SELECT DISTINCT flag FROM host_notes WHERE flag != '' AND pinned IS NOT NULL")}
+    hp = store.cfg_load("host_policy") if store.cfg_has("host_policy") else {}
+    for k, kind in SEED_KIND.items():
+        vals = list(hp.get(k) or []) + (list((hp.get("osquery") or {}).get(k) or []) if k == "package_managed_prefixes" else [])
+        if k in have:
+            continue
+        n = 0
+        for v in dict.fromkeys(vals):
+            subj = f"port:{int(v)}/tcp" if kind == "port" else f"{kind}:{v}"
+            add_host_note({"subject": subj}, f"{FLAG_TEXT[k]}: {v}", "config", author=author, via="Settings", flag=k)
+            n += 1
+        out[k] = n
+    site = store.cfg_load("site") if store.cfg_has("site") else {}
+    for k, flag in (("honeypot_ips", "honeypot"), ("crown_jewels", "crown_jewel"), ("game_ports", "game")):
+        if flag in have or not site.get(k):
+            continue
+        items = site[k].items() if isinstance(site[k], dict) else ((x, "") for x in site[k])
+        for key, why in items:
+            subj = f"port:{key}/tcp" if flag == "game" else "ip:" + str(key)
+            add_host_note({"subject": subj}, f"{FLAG_TEXT[flag]}{': ' + str(why) if why else ''}", "role", author=author, via="Settings", flag=flag)
+        out[k] = len(site[k])
+    if hp:
+        hp = {k: v for k, v in hp.items() if k not in SEED_KIND and k[5:] not in SEED_KIND}
+        if isinstance(hp.get("osquery"), dict):
+            hp["osquery"] = {k: v for k, v in hp["osquery"].items() if k != "package_managed_prefixes"}
+        store.cfg_save("host_policy", hp)
+    if site:
+        store.cfg_save("site", {k: v for k, v in site.items() if k not in ("honeypot_ips", "crown_jewels", "game_ports") and k[5:] not in ("honeypot_ips", "crown_jewels", "game_ports")})
+    return out
+
+
+def note_flag(note_id):
+    r = _note_cols(note_id, "flag")
+    return r[0] if r else ""
+
+
+def note_domain_wide(note_id):
+    """A dom: note that clears its domain (beacon / DNS) for every device."""
+    r = _note_cols(note_id, "subject, benign_beacon, benign_dns")
+    return bool(r and str(r[0]).startswith("dom:") and (r[1] or r[2]))
+
+
+def pin_host_note(note_id, by, pin=True):
+    """A person pins (accepts) or unpins a host note. Accepting an AI proposal also approves the note, so the AI and the
+    consolidation leave it alone. -> rows changed."""
+    now = time.time()
+    with _db() as c:
+        if pin:
+            return c.execute("UPDATE host_notes SET pinned=?, pinned_by=?, suggest='', last_used=?, "
+                             "status=CASE WHEN status='' THEN 'approved' ELSE status END, reviewed_by=COALESCE(reviewed_by, ?), "
+                             "reviewed_at=COALESCE(reviewed_at, ?) WHERE id=?", (now, str(by)[:60], now, str(by)[:60], now, int(note_id))).rowcount
+        return c.execute("UPDATE host_notes SET pinned=NULL, pinned_by=NULL, last_used=? WHERE id=?", (now, int(note_id))).rowcount  # unpinned: the expiry clock starts again
+
+
+def dismiss_suggestion(note_id, by):
+    """A person turns down the AI's proposal to pin a note: the note is marked rejected (kept, never sent to the AI again,
+    never proposed again). -> rows changed."""
+    with _db() as c:
+        return c.execute("UPDATE host_notes SET suggest='', status='rejected', reviewed_by=?, reviewed_at=? WHERE id=? AND pinned IS NULL",
+                         (str(by)[:60], time.time(), int(note_id))).rowcount
+
+
+def pin_event_note(note_id, by, pin=True):
+    """Pin / unpin a person's event note. Pinning clears the verdict's expiry (kept for good) and approves a pending note."""
+    with _db() as c:
+        if pin:
+            return c.execute("UPDATE event_notes SET pinned=?, pinned_by=?, expires_at=NULL, status=CASE WHEN status='pending' THEN 'approved' ELSE status END, "
+                             "reviewed_by=CASE WHEN status='pending' THEN ? ELSE reviewed_by END WHERE id=? AND status != 'rejected'",
+                             (time.time(), str(by)[:60], str(by)[:60], int(note_id))).rowcount
+        return c.execute("UPDATE event_notes SET pinned=NULL, pinned_by=NULL WHERE id=?", (int(note_id),)).rowcount
+
+
+def suggest_pin(note_id, reason, model="", via="AI"):
+    """The AI proposes pinning one of its own notes. Refused for a person's note, a reviewed or already pinned note, or when
+    SUGGEST_MAX_OPEN proposals are waiting. -> True when proposed."""
+    reason = str(reason or "").strip()[:300]
+    if not reason:
+        raise ValueError("give the reason the note should be kept for good")
+    with _db() as c:
+        r = c.execute("SELECT author, status, pinned FROM host_notes WHERE id=?", (int(note_id),)).fetchone()
+        if not r:
+            raise ValueError(f"note {note_id} not found")
+        if is_person_note(r[0]) or r[1] or r[2]:
+            return False
+        if c.execute("SELECT count(*) FROM host_notes WHERE suggest != '' AND pinned IS NULL").fetchone()[0] >= SUGGEST_MAX_OPEN:
+            return False
+        return bool(c.execute("UPDATE host_notes SET suggest=?, last_used=? WHERE id=?", (reason, time.time(), int(note_id))).rowcount)
+
+
+def benign_rules(reg=None, kind="sig"):
+    """Pinned notes that mark something benign -> [{id, sig, subject, label, ips (None = every device), reason}].
+    kind: sig (IDS signature), beacon or dns (sig holds the domain then)."""
+    import benignsig
+    return [r.as_dict() for r in benignsig.rules(reg=_registry() if reg is None else reg, kind=kind)]
+
+
+def pinned_view():
+    """Security > Pinned notes: every pinned host / domain / artifact / signature note and pinned event note, plus the AI's
+    open proposals. All statuses: for people's screens, never for an AI prompt."""
+    with _db() as c:
+        hn = [dict(zip(_COLS, r)) for r in c.execute(_HN_SEL + "WHERE pinned IS NOT NULL OR suggest != '' ORDER BY COALESCE(pinned, ts) DESC")]
+        en = [dict(zip(_ECOLS, r)) for r in c.execute(_ENOTE_SEL + "WHERE pinned IS NOT NULL ORDER BY ts DESC")]
+    for n in hn:
+        n["kind"] = "rule" if n.get("flag") in RULE_FLAGS else note_kind(n["subject"])
+        n["flag_text"] = FLAG_TEXT.get(n.get("flag") or "", "")
+    pinned = [n for n in hn if n["pinned"]]
+    sugg = [n for n in hn if not n["pinned"] and n["suggest"] and n.get("status") != "rejected"]
+    ev = []
+    for r in en:
+        n = _enote(r)
+        n["kind"] = "event"
+        ev.append(n)
+    return {"pinned": pinned, "suggested": sugg, "events": ev}
 
 
 IOC_SOURCES_KEPT = 4  # reports listed on one indicator note (newest first)
@@ -889,6 +1191,19 @@ def cert_notes(q=""):
     return sorted(out, key=lambda r: -r["updated"])
 
 
+def port_notes(q=""):
+    """Every port with notes (subject port:<n>/<proto>), grouped per port: [{port, notes, n, updated, flags, expires}]."""
+    purge_due()
+    by = {}
+    for n in host_notes(q=q):
+        s = str(n["subject"])
+        if s.startswith("port:"):
+            by.setdefault(s[5:], []).append(n)
+    out = [{"port": k, "n": len(ns), "updated": max(float(x.get("updated") or 0) for x in ns), "notes": ns,
+            "flags": sorted({x.get("flag") for x in ns if x.get("flag")}), "expires": _grp_expires(ns)} for k, ns in by.items()]
+    return sorted(out, key=lambda r: -r["updated"])
+
+
 def cert_names(ev):
     """TLS certificate fingerprints an event carries (its cert artifacts)."""
     return [str(a[1]).lower() for a in (ev.get("arts") or []) if a and a[0] == "cert" and valid_art("cert", a[1])]
@@ -901,7 +1216,9 @@ def put(doc):
     reg, added, updated, bad = _registry(), 0, 0, []
     for n in doc.get("host_notes") or []:
         try:
-            add_host_note(n, n.get("text"), n.get("category"), author="ai", model=model, via=via, note_id=n.get("id"), reg=reg)
+            add_host_note(n, n.get("text"), n.get("category"), author="ai", model=model, via=via, note_id=n.get("id"), reg=reg,
+                          benign_sig=n.get("benign_sig"), suggest=n.get("pin"),
+                          benign_beacon=n.get("benign_beacon"), benign_dns=n.get("benign_dns"))  # pin: the AI's reason to keep it for good (a person accepts it)
             updated += 1 if n.get("id") else 0
             added += 0 if n.get("id") else 1
         except (ValueError, TypeError) as e:
@@ -925,10 +1242,10 @@ def put(doc):
 
 # ---------------------------------------------------------------- event notes (people)
 _ECOLS = ("id", "skey", "eid", "label", "author", "text", "ts", "status", "role", "reviewed_by", "reviewed_at", "verdict", "scope",
-          "edited_by", "edited_at", "expires_at", "ti_seen")
+          "edited_by", "edited_at", "expires_at", "ti_seen", "pinned", "pinned_by")
 # fixed statements (column list is the constant above; values are always bound parameters)
 _ENOTE_SEL = ("SELECT id, skey, eid, label, author, text, ts, status, role, reviewed_by, reviewed_at, verdict, scope, edited_by, edited_at, "
-              "expires_at, ti_seen "
+              "expires_at, ti_seen, pinned, pinned_by "
               "FROM event_notes ")
 SCOPE_VERDICTS = ("expected", "benign")  # verdicts a person may extend to other events by choosing the artifacts they apply to
 SCOPE_MAX = 20
@@ -1288,10 +1605,12 @@ def add_event_note(eid, text, author, label="", role="admin", verdict="", scope=
             n = c.execute("SELECT count(*) FROM event_notes WHERE author=? AND status='pending'", (str(author)[:60],)).fetchone()[0]
             if n >= MAX_PENDING_PER_USER:
                 raise ValueError(f"you already have {n} notes waiting for approval - wait for a defender to review them")
-        cur = c.execute("INSERT INTO event_notes (skey, eid, label, author, text, ts, status, role, verdict, scope, expires_at, ti_seen) "
-                        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-                        (k, eid, str(label or "")[:200], str(author)[:60], text, time.time(), status, str(role or "")[:20], verdict,
-                         json.dumps(scope) if scope else "", exp, _ti_json(ti_seen) if verdict in SCOPE_VERDICTS else ""))
+        now = time.time()
+        cur = c.execute("INSERT INTO event_notes (skey, eid, label, author, text, ts, status, role, verdict, scope, expires_at, ti_seen, pinned, pinned_by) "
+                        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (k, eid, str(label or "")[:200], str(author)[:60], text, now, status, str(role or "")[:20], verdict,
+                         json.dumps(scope) if scope else "", exp, _ti_json(ti_seen) if verdict in SCOPE_VERDICTS else "",
+                         now if status == "approved" and not exp else None, str(author)[:60] if status == "approved" and not exp else None))  # a person's note is pinned (a User's once approved) unless they gave it an expiry
         return cur.lastrowid
 
 
@@ -1315,8 +1634,9 @@ def event_note(note_id):
 def review_event_note(note_id, approve, by):
     """Admin / defender decision on a note: approved notes are given to the AI, rejected ones never are."""
     with _db() as c:
-        return c.execute("UPDATE event_notes SET status=?, reviewed_by=?, reviewed_at=? WHERE id=?",
-                         ("approved" if approve else "rejected", str(by)[:60], time.time(), int(note_id))).rowcount
+        return c.execute("UPDATE event_notes SET status=?, reviewed_by=?, reviewed_at=?, pinned=CASE WHEN ? AND expires_at IS NULL THEN COALESCE(pinned, ?) ELSE NULL END, "
+                         "pinned_by=CASE WHEN ? AND expires_at IS NULL THEN COALESCE(pinned_by, author) ELSE NULL END WHERE id=?",
+                         ("approved" if approve else "rejected", str(by)[:60], time.time(), bool(approve), time.time(), bool(approve), int(note_id))).rowcount
 
 
 def note_body(n):
@@ -1409,8 +1729,10 @@ def update_event_note(note_id, text, by, role="admin", verdict=None, scope=None,
         exp = n["expires_at"] if expires_days is None else _verdict_expiry(expires_days)
         exp = exp if v in SCOPE_VERDICTS else None
         c.execute("UPDATE event_notes SET text=?, verdict=?, scope=?, status=?, reviewed_by=?, reviewed_at=?, edited_by=?, edited_at=?, "
-                  "expires_at=? WHERE id=?",
-                  (full, v, json.dumps(sc) if sc else "", status, rb, ra, str(by)[:60], time.time(), exp, nid))
+                  "expires_at=?, pinned=CASE WHEN ? IS NOT NULL OR ?='pending' THEN NULL WHEN pinned IS NULL AND ?='approved' THEN ? ELSE pinned END, "
+                  "pinned_by=CASE WHEN ? IS NOT NULL OR ?='pending' THEN NULL WHEN pinned IS NULL AND ?='approved' THEN ? ELSE pinned_by END WHERE id=?",
+                  (full, v, json.dumps(sc) if sc else "", status, rb, ra, str(by)[:60], time.time(), exp,
+                   exp, status, status, time.time(), exp, status, status, str(by)[:60], nid))  # an expiry or a pending edit unpins; else it stays / becomes pinned
         return _enote(c.execute(_ENOTE_SEL + "WHERE id=?", (nid,)).fetchone())
 
 
@@ -1456,6 +1778,8 @@ def main(argv):
         sys.path.append(root)
     if argv[:1] == ["dump"]:
         print(json.dumps(dump(argv[1] if len(argv) > 1 else ""), indent=1))
+    elif argv[:1] == ["seed-settings"]:  # setup.sh: endpoint rule lists / honeypots / crown jewels / game ports -> pinned notes
+        print(json.dumps(seed_settings()))
     elif argv[:1] == ["put"]:
         doc = json.load(sys.stdin if argv[1:2] in (["-"], []) else open(argv[1]))
         out = put(doc)

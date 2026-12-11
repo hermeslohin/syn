@@ -23,7 +23,7 @@ STEPS = {"correlation": "Correlation (decision model)", "event-review": "Event r
          "advice": "Owner advice (event reviewer model)", "notes": "Note consolidation (event reviewer model)",
          "velociraptor": "Velociraptor planner"}
 PURPOSE_STEP = {"event-review": "event-review", "event-classify": "event-review", "correlation-review": "event-review",
-                "user-advice": "advice", "notes-consolidation": "notes",
+                "user-advice": "advice", "note-suggest": "event-review", "notes-consolidation": "notes",
                 "velociraptor-plan": "velociraptor"}
 
 _lock = threading.Lock()

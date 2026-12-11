@@ -1,4 +1,5 @@
-// Open events (#/events): every event nobody has checked off yet, whatever its age; the time range does not apply.
+// Open events (#/events): every event nobody has checked off yet that happened in the header time range (any firing of
+// any variant inside it; a range ending near now has no upper bound). Server: since / until on /api/events/open.
 // Same cards, columns and tools as the Posture page: check-off (+ suppress), Ask AI, Kibana pivot,
 // related events, AI research verdicts / classification / your notes (drawn by related.js from window.__oeExtra).
 // Server: eventstore.open_events (sqlite table `events`).
@@ -56,7 +57,7 @@
     const sev = { k: "sev", t: "Severity", fmt: (v) => badge(v || "low"), sort: (x) => sevRank(x.sev) };
     const seen = { k: "n", t: "Seen", num: true, fmt: (v, x) => `${v}×${x.repeats > 1 ? ` <span class="muted small" title="same condition, different numbers each night">${x.repeats} variants</span>` : ""}` };
     const times = [{ k: "et0", t: "First occurred", fmt: (v, x) => occ(v, x.first_seen), sort: (x) => x.et0 || Date.parse(x.first_seen) / 1000 || 0 },
-      { k: "et1", t: "Last occurred", fmt: (v, x) => occ(v, x.last_seen), sort: (x) => x.et1 || Date.parse(x.last_seen) / 1000 || 0 }, seen];
+      { k: "et1", t: "Last occurred", sortT: "Last seen", sortDesc: true, fmt: (v, x) => occ(v, x.last_seen), sort: (x) => x.et1 || Date.parse(x.last_seen) / 1000 || 0 }, seen];
     const label = { k: "label", t: "Event", fmt: (v) => linkifyIps(v) };
     const hosts = { k: "ips", t: "Hosts", fmt: (v) => (v || []).slice(0, 3).map((ip) => ipLink(ip)).join(" "), sort: (x) => (x.ips || [])[0] || "~" };
     const by = {
@@ -78,9 +79,10 @@
 
   // suspicious / benign labels shown on the row; the row opens the detail window (click anywhere but the check box)
   const vcls = (v) => String(v || "").replace(/[^a-z-]/g, "");
+  const rcy = (ru) => (ru && typeof recycleBadge === "function" ? recycleBadge(ru) : "");  // golden recycle logo (app.js)
   function chips(x) {
     const X = window.__oeExtra || {}, c = X.classes?.[x.eid], n = X.notes?.[x.eid], rn = X.related_n?.[x.eid] || 0;
-    return vdT(x.eid, c?.label === "pending" ? pendBadge(c) : c?.label === "unreviewed" ? unrevBadge(c) : c ? `<span class="note-v v-${vcls(c.label)}" title="AI classification: ${esc(c.reason || "")}">${esc(c.label)}</span>${c.pending ? " " + pendBadge(c, true) : ""}` : "") + (c ? " " : "")
+    return vdT(x.eid, c?.label === "pending" ? pendBadge(c) : c?.label === "unreviewed" ? unrevBadge(c) : c ? `<span class="note-v v-${vcls(c.label)}" title="AI classification: ${esc(c.reason || "")}">${esc(c.label)}</span>${rcy(c.reuse)}${c.pending ? " " + pendBadge(c, true) : ""}` : "") + (c ? " " : "")
       + (c?.sources?.length ? `<span class="small" title="the event reviewer cited ${c.sources.length} web page${c.sources.length === 1 ? "" : "s"} (open the event to see them)">🌍${c.sources.length}</span> ` : "")
       + (n && n.verdict ? `<span class="note-v v-${vcls(n.verdict)}" title="Research note verdict">📝 ${esc(n.verdict)}</span> ` : "")
       + (rn ? `<span class="muted small" title="related events">${rn} related</span>` : "");
@@ -103,6 +105,16 @@
   }
   // Velociraptor collections run while reviewing these event ids (win = one firing's span): a dropdown under the Elasticsearch
   // queries, one line per host collection with what it found (shown only when there were any)
+  // Endpoint policy (eppolicy.py): for the event's latest review, whether Elasticsearch / Velociraptor ran and why not,
+  // plus agent warnings (no Elastic Agent / no Velociraptor agent on a device of the event)
+  function policyBlock(d, eids) {
+    const P = eids.map((e) => (d.policy || {})[e]).filter(Boolean).sort((a, b) => (b.at || 0) - (a.at || 0))[0];
+    if (!P) return "";
+    const ln = (icon, name, x) => !x ? "" : `<li>${icon} <b>${name}:</b> ${x.run ? "ran" + (x.hosts?.length ? ` on ${esc(x.hosts.join(", "))}` : "") : `<span class="bad">not run</span> — ${esc(x.why || "no reason recorded")}`}${x.warn ? `<div class="ep-warn">⚠ ${esc(x.warn)}</div>` : ""}</li>`;
+    const g = (P.groups || []).length ? ` · group${P.groups.length === 1 ? "" : "s"}: ${P.groups.map((x) => `<a href="#/devgroups">${esc(x)}</a>`).join(", ")}` : " · no internal device";
+    return `<div class="ep-why small"><div><img src="/ep-policy.svg" alt="" class="ep-ico"> <b>Endpoint policy</b> (latest review, ${esc(when((P.at || 0) * 1000))})${g}</div>
+      <ul style="margin:2px 0 0 1.2em;padding:0">${ln("🔍", "Elasticsearch", P.es)}${ln('<img src="/vr-raptor.svg" alt="" class="ep-ico">', "Velociraptor", P.vr)}</ul></div>`;
+  }
   function vrBlock(d, eids, win) {
     const V = eids.flatMap((e) => (d.vr || {})[e] || []).filter((q) => !win || (q.ts != null && q.ts >= win[0] && q.ts < win[1])).sort((a, b) => (b.ts || 0) - (a.ts || 0));
     if (!V.length) return "";
@@ -138,7 +150,7 @@
         ${r.llm_reason ? `<span class="rel-why small">${esc(r.llm_reason)}</span>` : ""}</div>`; }).join("") : `<div class="small muted">${win ? "None linked during this firing." : "None yet - the event reviewer adds them as it links events."}</div>`;
     return `<details class="oe-det oe-sub"${openRel ? " open" : ""}><summary>${rel.length} related event${rel.length === 1 ? "" : "s"}</summary>${rel.length ? `<div class="rel-story">${relHtml}</div>` : relHtml}</details>
       <details class="oe-det oe-sub"><summary>${arts.length} artifact${arts.length === 1 ? "" : "s"}</summary>${arts.length && U.artifactsHtml ? U.artifactsHtml(arts, "Click 📝 on an artifact to add a note") : `<div class="small muted">None yet.</div>`}</details>
-      ${noQ ? "" : `<details class="oe-det oe-sub"><summary>${qs.length} Elasticsearch ${qs.length === 1 ? "query" : "queries"} used</summary>${qs.length && U.artifactsHtml ? U.artifactsHtml(qs, "Click a query to open it in Kibana") : `<div class="small muted">None yet.</div>`}</details>${vrBlock(d, eids, win)}`}
+      ${noQ ? "" : `<details class="oe-det oe-sub"><summary>${qs.length} Elasticsearch ${qs.length === 1 ? "query" : "queries"} used</summary>${qs.length && U.artifactsHtml ? U.artifactsHtml(qs, "Click a query to open it in Kibana") : `<div class="small muted">None yet.</div>`}</details>${vrBlock(d, eids, win)}${policyBlock(d, eids)}`}
       ${webs.length && U.artifactsHtml ? `<details class="oe-det oe-sub"><summary>${webs.length} web ${webs.length === 1 ? "source" : "sources"} used</summary>${U.artifactsHtml(webs, "Pages the event reviewer relied on")}</details>` : ""}`;
   }
   // the events passed in to the AI determinations (event reviewer label; older decision-model labels) made during win (one firing), or the
@@ -167,12 +179,19 @@
     { const by = {}; for (const f of F) (by[f.eid] = by[f.eid] || []).push(f);
       for (const L of Object.values(by)) { L.sort((a, b) => Date.parse(a.seen) - Date.parse(b.seen));
         L.forEach((f, i) => win.set(f, [i ? Date.parse(f.seen) / 1000 : -Infinity, i < L.length - 1 ? Date.parse(L[i + 1].seen) / 1000 : Infinity])); } }
-    const body = (f) => relBlock(d, [f.eid], false, win.get(f)) + inputsBlock(d, [f.eid], win.get(f));
-    const vHtml = nv > 1 ? `<div class="oe-variants small"><div class="muted">${nv} variants - same condition, different numbers in the text. Each one goes through the AI pipeline on its own; expand one for its own verdict, web research, Elasticsearch queries and artifacts (Show only its firings filters the list below):</div>${vids.map((e) => {
+    // a repeat firing of the same event id that was not sent through the AI pipeline: it keeps (recycles) the verdict of the earlier run
+    const rpOf = (f) => (d.repeats || {})[`${f.eid}|${f.sid}`] || null;
+    const rpTxt = (rp) => `Recycled: a repeat of this event, not sent through the AI pipeline again. It keeps the ${rp.label} verdict of the pipeline run at ${when(new Date(rp.run * 1000).toISOString())}.`;
+    const rpBadge = (rp) => `<span class="recyc" role="img" aria-label="verdict recycled" title="${esc(rpTxt(rp))}"></span>`;
+    const rpLine = (f) => { const rp = rpOf(f); return rp ? `<div class="oe-recycled small">${rpBadge(rp)}${esc(rpTxt(rp))}</div>` : ""; };
+    const body = (f) => rpLine(f) + relBlock(d, [f.eid], false, win.get(f)) + inputsBlock(d, [f.eid], win.get(f));
+    // golden recycle logo on the firing whose verdict was recycled from an earlier pipeline run (recycled while it was the latest firing)
+    const ruOf = (f) => { const ru = (d.reuse || {})[f.eid], w = win.get(f); return ru && w && ru.at != null && ru.at >= w[0] && ru.at < w[1] ? ru : null; };
+    const vHtml = nv > 1 ? `<div class="oe-variants small"><div class="muted">${nv} variants - same condition, different numbers in the text. A variant goes through the AI pipeline on its own unless it repeats an event on the same host (same files, paths and addresses) that went through it in the last 24 h: then it takes that run's verdict (golden recycle logo) and runs again after 24 h. Expand one for its verdict, web research, Elasticsearch queries and artifacts (Show only its firings filters the list below):</div>${vids.map((e) => {
       const o = (d.occurrences || []).find((q) => q.eid === e) || {}, cnt = F.filter((f) => f.eid === e).length;
-      return `<details class="oe-vdet" data-v="${esc(e)}"><summary class="oe-vchip"><span class="oe-var">variant ${vi(e)}/${nv}</span> ${esc(o.label || e)} <span class="muted">· ${cnt} firing${cnt === 1 ? "" : "s"}, last ${o.et1 ? occSpan(o.et1) : when(o.last_seen) + " (seen)"}</span> <span class="oe-vlab" data-vl="${esc(e)}"></span></summary><div class="oe-vbody small muted">Loading…</div></details>`; }).join("")}</div>` : "";
+      return `<details class="oe-vdet" data-v="${esc(e)}"><summary class="oe-vchip"><span class="oe-var">variant ${vi(e)}/${nv}</span> ${esc(o.label || e)} <span class="muted">· ${cnt} firing${cnt === 1 ? "" : "s"}, last ${o.et1 ? occSpan(o.et1) : when(o.last_seen) + " (seen)"}</span> <span class="oe-vlab" data-vl="${esc(e)}">${rcy((d.reuse || {})[e])}</span></summary><div class="oe-vbody small muted">Loading…</div></details>`; }).join("")}</div>` : "";
     return vHtml + (F.length ? F.map((f, i) => `<div class="oe-fire" data-v="${esc(f.eid)}"><div class="oe-fire-h"><b title="When it happened (Elasticsearch record times in this firing's window)">${f.et0 ? occSpan(f.et0, f.et1) : `<span class="muted" title="No Elasticsearch record found for this firing (or not looked up yet): when Syn saw it">${when(f.seen)} (seen)</span>`}</b>${nv > 1 ? ` <span class="oe-var" title="Variant ${vi(f.eid)} of ${nv}: same condition, different numbers in the text">variant ${vi(f.eid)}/${nv}</span>` : ""}
-        ${f.et0 ? `<span class="small muted">Syn saw it ${when(f.seen)}</span>` : ""} ${f.sid ? `<span class="small muted">report ${esc(f.sid)}</span>` : ""} ${window.pivotBtn ? pivBtn("fire", { label: f.label, ts: f.t1 ? f.t1 * 1000 : Date.parse(f.seen), ...fireArts(d, f, win.get(f)) }) : ""}</div>
+        ${f.et0 ? `<span class="small muted">Syn saw it ${when(f.seen)}</span>` : ""} ${f.sid ? `<span class="small muted">report ${esc(f.sid)}</span>` : ""}${ruOf(f) ? rcy(ruOf(f)) : rpOf(f) ? rpBadge(rpOf(f)) : ""} ${window.pivotBtn ? pivBtn("fire", { label: f.label, ts: f.t1 ? f.t1 * 1000 : Date.parse(f.seen), ...fireArts(d, f, win.get(f)) }) : ""}</div>
         <div class="oe-fire-w">${linkifyIps(f.label)}</div>${body(f)}</div>`).join("") : `<div class="empty">No firings: nothing for this event has been seen in Elasticsearch (inventory, vulnerability, gateway and code-scan events are not counted).</div>`)
       + `<div class="small muted" style="margin-top:3px">${note}${earlier ? ` ${earlier} earlier appearance${earlier > 1 ? "s were" : " was"} counted before individual times were kept.` : ""}</div>`;
   }
@@ -241,7 +260,7 @@
   function variantBody(v) {
     const U = window.relUi || {}, c = v.class, e = v.eid;
     const lab = !c ? `<span class="badge">not reviewed yet</span>` : c.label === "pending" ? pendBadge(c) : c.label === "unreviewed" ? unrevBadge(c)
-      : `<span class="note-v v-${vcls(c.label)}">${esc(c.label)}</span> <span class="small muted">confidence ${Math.round((c.confidence || 0) * 100)}%</span>`;
+      : `<span class="note-v v-${vcls(c.label)}">${esc(c.label)}</span>${rcy(c.reuse)} <span class="small muted">confidence ${Math.round((c.confidence || 0) * 100)}%</span>`;
     let h = `<div class="oe-verdict"><div><b>This variant's verdict:</b> ${lab}</div>
       ${c && c.reason ? `<div class="small">${c.model ? aiFlare({ model: String(c.model).split(" + ").pop(), via: "event reviewer", at: c.at ? new Date(c.at * 1000).toISOString() : "" }) + " " : ""}${U.reasonHtml ? U.reasonHtml(c.reason, c.sources) : esc(c.reason)}</div>` : ""}
       ${c && U.sourcesHtml ? U.sourcesHtml(c.sources) : ""}${c && U.iocsHtml ? U.iocsHtml(c.iocs, c.sources) : ""}
@@ -255,6 +274,7 @@
         <ul class="small" style="margin:2px 0 0 1.2em;padding:0">${es.map((q) => `<li>${esc(when(q.ts * 1000))} · ${q.total != null ? fn(q.total) + " hits" : "?"}${q.seconds != null ? ` · ${(+q.seconds).toFixed(1)}s` : ""} · ${esc(q.source || "")} ${q.own ? "" : `<span class="muted">· while reviewing ${esc(String(q.anchor).slice(0, 80))}</span>`}${q.error ? ` <span style="color:var(--bad)">failed: ${esc(q.error)}</span>` : ""}${q.why ? `<div>${q.writer === "syn" ? `<span class="q-by q-std" title="Standard look-up: search and Why written by Syn's code, not a model">🔧 Syn standard look-up</span> ` : q.writer ? `<span class="q-by" title="Model that chose this search and wrote its Why">✍️ planned by ${esc(q.writer)}</span> ` : ""}<i>Why:</i> ${esc(q.why)}</div>` : ""}${!q.art && q.text ? `<code>${esc(q.text)}</code>` : ""}</li>`).join("")}</ul>`
         : `<div class="small muted">None.</div>`}</details>`;
     h += vrBlock(v, [e]);
+    h += policyBlock(v, [e]);
     h += relBlock(v, [e], false, null, true) + inputsBlock(v, [e]);
     h += `<div style="margin-top:6px"><button type="button" class="btn small oe-vonly" data-v="${esc(e)}">Show only its firings</button></div>`;
     return h;
@@ -264,7 +284,8 @@
       if (!el.open || el.dataset.done) return; el.dataset.done = "1";
       const b = el.querySelector(".oe-vbody");
       try { const v = await api("/api/events/variant?e=" + encodeURIComponent(el.dataset.v)); b.className = "oe-vbody"; b.innerHTML = variantBody(v);
-        const c = v.class, s = el.querySelector(".oe-vlab"); if (s && c) s.innerHTML = c.label === "pending" ? pendBadge(c) : c.label === "unreviewed" ? unrevBadge(c) : `<span class="note-v v-${vcls(c.label)}">${esc(c.label)}</span>`; }
+        { const ru = v.class && v.class.reuse, sm = el.querySelector("summary"); if (ru && sm && !sm.querySelector(".oe-vreuse")) { const r = document.createElement("span"); r.className = "oe-vreuse muted"; r.append(` verdict recycled from the run at ${new Date(ru.run * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}, runs again ${new Date(ru.next * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}`); sm.append(r); } }
+        const c = v.class, s = el.querySelector(".oe-vlab"); if (s && c) s.innerHTML = c.label === "pending" ? pendBadge(c) : c.label === "unreviewed" ? unrevBadge(c) : `<span class="note-v v-${vcls(c.label)}">${esc(c.label)}</span>${rcy(c.reuse)}`; }
       catch (e) { b.textContent = e.message || e; delete el.dataset.done; }
     }));
   }
@@ -278,7 +299,7 @@
     const onKey = (e) => { if (e.key === "Escape" && !document.querySelector(".askdlg-scrim, dialog[open]")) close(); };
     document.addEventListener("keydown", onKey, true); addEventListener("hashchange", close);
     const verdictHtml = (c || n) ? `<div class="oe-verdict">
-        ${c?.label === "pending" ? `<div>${vdT(x.eid, pendBadge(c))}<div class="small muted">${esc(pendTitle(c.pending))}</div></div>` : c?.label === "unreviewed" ? `<div>${vdT(x.eid, unrevBadge(c))}</div>` : c ? `<div>${vdT(x.eid, `<span class="note-v v-${vcls(c.label)}">${esc(c.label)}</span>`)} <span class="small muted">AI classification · confidence ${Math.round((c.confidence || 0) * 100)}%</span> ${c.pending ? pendBadge(c) : ""}
+        ${c?.label === "pending" ? `<div>${vdT(x.eid, pendBadge(c))}<div class="small muted">${esc(pendTitle(c.pending))}</div></div>` : c?.label === "unreviewed" ? `<div>${vdT(x.eid, unrevBadge(c))}</div>` : c ? `<div>${vdT(x.eid, `<span class="note-v v-${vcls(c.label)}">${esc(c.label)}</span>`)}${rcy(c.reuse)} <span class="small muted">AI classification · confidence ${Math.round((c.confidence || 0) * 100)}%</span> ${c.pending ? pendBadge(c) : ""}
           ${c.owner && window.relUi?.ownerHtml ? `<div>${window.relUi.ownerHtml(c)}</div>` : ""}
           ${c.reason ? `<div class="small">${/^Decision model:/.test(c.reason) ? "" : aiFlare({ model: String(c.model || "").split(" + ").pop(), via: "event reviewer", at: c.at ? new Date(c.at * 1000).toISOString() : "" }) + " "}${window.relUi?.reasonHtml ? window.relUi.reasonHtml(c.reason, c.sources) : esc(c.reason)}</div>` : ""}
           ${window.relUi?.sourcesHtml ? window.relUi.sourcesHtml(c.sources) : ""}${window.relUi?.iocsHtml ? window.relUi.iocsHtml(c.iocs, c.sources) : ""}</div>` : ""}
@@ -290,7 +311,7 @@
     const aiBadges = [mb("classified by", c?.model), mb("researched by", n?.model, "rs")].filter(Boolean).join("");
     back.innerHTML = `<div class="modal oe-modal" role="dialog" aria-label="Event detail">
       <div class="oe-head"><div style="flex:1;min-width:0"><div class="oe-title">${linkifyIps(x.label)}</div>
-        <div class="small muted">${badge(x.sev || "low")} ${esc(kindOf(x.type)[1] || x.type)} · first occurred ${occ(x.et0, x.first_seen)} · last occurred ${occ(x.et1, x.last_seen)} · seen ${x.n}×${x.repeats > 1 ? ` · <span class="oe-var" title="Same condition, but the numbers in the text differ between reports (counts, ports, bytes). Each firing below is tagged with its variant.">${x.repeats} variants</span>` : ""}</div></div>
+        <div class="small muted">${badge(x.sev || "low")} ${esc(kindOf(x.type)[1] || x.type)} · first occurred ${occ(x.et0, x.first_seen)} · last occurred ${occ(x.et1, x.last_seen)} · ${x.rangeOnly && !x.n ? `<span title="This row comes only from the time range's own report: the review job has not stored it as an event, so there is no firing history">not in the event store (this time range only)</span>` : `seen ${x.n}×`}${x.repeats > 1 ? ` · <span class="oe-var" title="Same condition, but the numbers in the text differ between reports (counts, ports, bytes). Each firing below is tagged with its variant.">${x.repeats} variants</span>` : ""}</div></div>
         <div class="oe-tools">${noteBtn(x.eid)}${askBtn(askKind, x.label, itemOf(x))}${pivBtn(pivKind, pivItem(x))}
           ${x.link ? `<a class="small" href="${esc(x.link)}" title="Open the page this event comes from">open source ↗</a>` : ""}
           <button type="button" class="oe-x" aria-label="Close">✕</button></div></div>
@@ -317,8 +338,12 @@
       box.querySelectorAll(".oe-fire[data-v]").forEach((f) => { f.style.display = on && f.dataset.v !== b.dataset.v ? "none" : ""; }); });
   }
 
+  // the header time range as /api/events/open bounds; a range that ends within 45 min of now is open-ended (up to now)
+  const winQ = () => { const R = S.range; if (!R?.start) return ""; const s = Date.parse(R.start) / 1000, e = Date.parse(R.end) / 1000;
+    return `&since=${Math.floor(s)}${e && Date.now() / 1000 - e > 2700 ? `&until=${Math.ceil(e)}` : ""}`; };
+  window.oeWinQ = winQ;
   async function paintCount() {
-    try { const r = await api("/api/events/open?limit=0"); const n = r.total || 0;
+    try { const r = await api("/api/events/open?limit=0" + winQ()); const n = r.total || 0;
       document.querySelectorAll(".oe-count").forEach((e) => { e.textContent = n > 999 ? "999+" : n; e.style.display = n ? "" : "none"; }); } catch (_) { /* logged out */ }
   }
   window.oePaintCount = paintCount;
@@ -328,7 +353,7 @@
   window.oeOpenEvent = async (ids, fb) => {
     let r = {};
     try { r = await api("/api/events/one?" + ids.filter(Boolean).map((e) => "e=" + encodeURIComponent(e)).join("&")); } catch (_) { /* fall back */ }
-    const x = r.event || (fb && { n: 0, repeats: 1, members: [], ips: [], acks: [], ...fb });
+    const x = r.event ? { ...r.event, et0: r.event.et0 || fb?.et0, et1: r.event.et1 || fb?.et1 } : (fb && { n: 0, repeats: 1, members: [], ips: [], acks: [], ...fb });
     if (!x || !x.eid) return;
     const X = (window.__oeExtra = window.__oeExtra || {});
     for (const [k, v] of Object.entries(r.extra || {})) if (v && typeof v === "object" && !Array.isArray(v)) X[k] = { ...(X[k] || {}), ...v };
@@ -341,7 +366,7 @@
 
   V.events = async (el) => {
     el.innerHTML = `<div class="loading">Loading…</div>`;
-    let r; try { r = await api("/api/events/open?limit=5000"); } catch (e) { el.innerHTML = `<div class="empty">${esc(e.message || e)}</div>`; return; }
+    let r; try { r = await api("/api/events/open?limit=5000" + winQ()); } catch (e) { el.innerHTML = `<div class="empty">${esc(e.message || e)}</div>`; return; }
     window.__oeExtra = r.extra || {};
     S.corr = S.corr || {}; S.corr.events = S.corr.events || {}; S.corr.unotes = { ...(S.corr.unotes || {}), ...(window.__oeExtra.unotes || {}) };
     for (const x of r.events) if (!S.corr.events[x.eid]) S.corr.events[x.eid] = { label: x.label, type: x.type };  // the notes popover reads the event label from here
@@ -353,7 +378,7 @@
     const vOf = (x) => { const cl = window.__oeExtra?.classes?.[x.eid]; return cl?.label === "pending" ? "pending" : cl?.label || "unreviewed"; };
     const vc = {}; for (const x of r.events) vc[vOf(x)] = (vc[vOf(x)] || 0) + 1;
     const rows = r.events.filter((x) => (!f.type || x.type === f.type) && (!f.sev || (x.sev || "").toLowerCase() === f.sev) && (!f.v || vOf(x) === f.v));
-    el.insertAdjacentHTML("beforeend", `<div class="muted small">Your backlog: every event stays here until someone accepts it (checks it off), however old — the time range does not apply and nothing expires. Fix-list items (vulnerabilities / misconfigurations) are not listed here: they are on the <a href="#/issues">Fix list</a>. Watcher alerts are not listed or counted here either: they are on <a href="#/alerts">Alerts</a>, and most of them also show up here as their own event (endpoint finding, IDS event, threat-intel hit, admin session). Repeats of one condition are collapsed into one row (unlike <a href="#/posture">Posture</a>, which lists what happened in the selected time range, row by row). Click a row for every occurrence and its related events.</div>`);
+    el.insertAdjacentHTML("beforeend", `<div class="muted small">${S.range?.start ? `<b>${esc(ft(S.range.start))} – ${Date.now() - Date.parse(S.range.end) > 2700e3 ? esc(ft(S.range.end)) : "now"}</b> (header time range 🕒): ` : ""}events nobody has checked off yet that happened in this time range (any firing of any variant inside it). An event stays open until someone accepts it (checks it off); pick a longer range in the header to see older ones. Fix-list items (vulnerabilities / misconfigurations) are not listed here: they are on the <a href="#/issues">Fix list</a>. Watcher alerts are not listed or counted here either: they are on <a href="#/alerts">Alerts</a>, and most of them also show up here as their own event (endpoint finding, IDS event, threat-intel hit, admin session). Repeats of one condition are collapsed into one row (unlike <a href="#/posture">Posture</a>, which lists what happened in the selected time range, row by row). Click a row for every occurrence and its related events.</div>`);
     el.insertAdjacentHTML("beforeend", kpis([["Open events", fn(+r.total || 0)], ...TYPES.map(([t, name]) => [esc(name.replace(/ \(.*/, "")), fn(+c[t] || 0)]),
       ["Pending review", `<a href="javascript:void 0" class="oe-pend-kpi" title="Events whose correlated group has not settled yet: the event reviewer labels the group once it has">${fn(vc.pending || 0)}</a>`]]));
     const bar = document.createElement("div"); bar.className = "fchips";

@@ -1,12 +1,12 @@
-// Settings (#/settings/<doc>): policy, host policy, known-benign list and site values, edited as tables.
+// Settings documents (policy, host policy, known-benign list, site values), edited as tables. Shown as tabs of
+// Settings > Endpoint policy (#/eppolicy/<doc>); the old #/settings/<doc> addresses redirect there.
 // They live in the SQLite `cfg` table (store.py cfg_*); this page is the only editor. A section is saved as a whole, automatically on every edit
 // (POST /api/config/cfg {doc, path:[section], value}); the server validates it before storing.
 (() => {
-  const DOCS = [["policy", "Network policy"], ["host_policy", "Endpoint policy"], ["known_benign", "Known benign"], ["site", "Site"]];
+  const DOCS = [["policy", "Network policy"], ["host_policy", "Endpoint findings"], ["site", "Site"]];
   const HELP = {
     policy: "Segmentation zones, device classes, sensitive ports and the flows that are allowed between zones.",
     host_policy: "Rules for endpoint (osquery / Fleet) findings: suspicious paths, processes and ports, trusted tools, admin sources.",
-    known_benign: "Signatures, names, DNS and beacon domains that are treated as benign. The review job adds to this.",
     site: "Your network's addresses, host names, URLs and display names. Dashboard-wide values (risk, crown jewels) apply after a dashboard restart; jobs pick changes up on their next run.",
   };
   const h = (tag, attrs, ...kids) => {
@@ -301,16 +301,18 @@
     return card("Auto-tune thresholds", h("div", {}, h("div", { class: "muted small" }, "Replays your recent traffic history against the scan, beacon, upload and spike thresholds and recommends values. Nothing is saved until you accept."), h("div", { style: "margin-top:6px" }, run, msg), out));
   }
 
-  V.settings = async (el, arg) => {
+  V.settings = (el, arg) => { location.replace("#/eppolicy/" + (DOCS.some(([d]) => d === arg) ? arg : "policy") + (location.hash.includes("?") ? "?" + location.hash.split("?")[1] : "")); };  // old bookmarks
+  window.settingsDocs = DOCS;
+  window.renderSettings = async (el, arg) => {
     const doc = DOCS.some(([d]) => d === arg) ? arg : "policy";
     el.innerHTML = `<div class="loading">Loading…</div>`;
     let r; try { r = await api("/api/config/cfg?doc=" + doc); } catch (e) { el.innerHTML = `<div class="empty">Settings are visible to admins and defenders only.</div>`; return; }
     const ed = !!r.admin, data = r.data;
     el.innerHTML = "";
-    el.append(h("div", { class: "fchips" }, DOCS.map(([d, t]) => h("a", { href: "#/settings/" + d, class: "chip" + (d === doc ? " on" : ""), style: d === doc ? "font-weight:700" : "" }, t))));
+    if (!el.dataset.embedded) el.append(h("div", { class: "fchips" }, DOCS.map(([d, t]) => h("a", { href: "#/eppolicy/" + d, class: "chip" + (d === doc ? " on" : ""), style: d === doc ? "font-weight:700" : "" }, t))));
     el.append(h("div", { class: "muted small", style: "margin:6px 0" }, HELP[doc], ed ? " Changes save automatically as you edit." : " Read-only: only an admin can change settings."));
-    if (doc === "policy" && ed) el.append(discoverCard(() => V.settings(el, doc)));
-    if (doc === "policy" && ed) el.append(tuneCard(() => V.settings(el, doc)));
+    if (doc === "policy" && ed) el.append(discoverCard(() => window.renderSettings(el, doc)));
+    if (doc === "policy" && ed) el.append(tuneCard(() => window.renderSettings(el, doc)));
     const notes = Object.entries(data).filter(([k]) => k.startsWith("_") && !(k.startsWith("_doc_") && k.slice(5) in data)).map(([k, v]) => `${k.replace(/^_doc_?/, "") || "about"}: ${v}`);
     if (notes.length) el.append(h("details", { class: "muted small", style: "margin-bottom:8px" }, h("summary", {}, "Notes on these settings"), notes.map((n) => h("p", {}, n))));
     // Changes are saved as soon as a field is edited (on change/blur) or a row is removed; saves run one at a time.
@@ -338,10 +340,15 @@
     }
     if (doc === "policy") {
       CLASSES = (data.class_defs || []).map((d) => d.name).filter((n) => n !== "unclassified");
-      el.append(classDefsCard(data, r.alarms || [], r.builtin_classes || [], ed, () => V.settings(el, doc)));
+      // device classes, their alarm switches and which device is in which class now live in Settings > Endpoint policy
+      // (each group IS a device class); classDefsCard is kept for reference but no longer shown here
+      void classDefsCard;
+      el.append(card("Device classes", h("div", { class: "small" }, "Device classes are the ",
+        h("a", { href: "#/devgroups" }, "device groups"), ": each group is a class; its endpoint policy (Endpoint policies tab) sets its alarm switches, its sensitivity sets its thresholds, and moving a device between groups changes its class. ",
+        h("span", { class: "muted" }, `${CLASSES.length} classes: ${CLASSES.join(", ")}.`))));
     }
     for (const [k, v] of Object.entries(data)) {
-      if (k.startsWith("_") || !(Array.isArray(v) || isObj(v)) || k === "class_defs") continue;
+      if (k.startsWith("_") || !(Array.isArray(v) || isObj(v)) || k === "class_defs" || (doc === "policy" && k === "device_classes")) continue;  // device_classes: Endpoint policy groups
       const e = editor(v, ed, k), box = h("span", { class: "small", style: "margin-left:10px" });
       const count = Array.isArray(v) ? v.length : Object.keys(v).filter((x) => !x.startsWith("_")).length;
       const root = h("div", {}, e.el); if (ed) autosave(root, async () => { await save([k], e.get(), box); }, box);

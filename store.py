@@ -84,6 +84,21 @@ CREATE TABLE IF NOT EXISTS unifi_rows (
 CREATE INDEX IF NOT EXISTS unifi_rows_t ON unifi_rows(stream, t);
 CREATE TABLE IF NOT EXISTS unifi_streams (
   stream TEXT PRIMARY KEY, t_from INTEGER NOT NULL, t_to INTEGER NOT NULL, fetched INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS ep_groups (
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, descr TEXT NOT NULL DEFAULT '', review INTEGER NOT NULL DEFAULT 1,
+  es INTEGER NOT NULL DEFAULT 1, vr INTEGER NOT NULL DEFAULT 1, updated REAL, by_user TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS ep_members (
+  dev TEXT PRIMARY KEY, gid INTEGER NOT NULL REFERENCES ep_groups(id) ON DELETE CASCADE, added REAL, by_user TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS ep_rules (
+  id INTEGER PRIMARY KEY, gid INTEGER NOT NULL REFERENCES ep_groups(id) ON DELETE CASCADE, kind TEXT NOT NULL, pattern TEXT NOT NULL,
+  added REAL, by_user TEXT NOT NULL DEFAULT '', UNIQUE (gid, kind, pattern));
+CREATE TABLE IF NOT EXISTS ep_policies (
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, descr TEXT NOT NULL DEFAULT '', review INTEGER NOT NULL DEFAULT 1,
+  es INTEGER NOT NULL DEFAULT 1, vr INTEGER NOT NULL DEFAULT 1, updated REAL, by_user TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS ep_policy_off (
+  pid INTEGER NOT NULL REFERENCES ep_policies(id) ON DELETE CASCADE, kind TEXT NOT NULL, PRIMARY KEY (pid, kind));
+CREATE TABLE IF NOT EXISTS ep_decisions (eid TEXT PRIMARY KEY, ts REAL NOT NULL, doc TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS ep_decisions_ts ON ep_decisions(ts);
 """
 
 
@@ -118,6 +133,15 @@ def connect(path=None):
             c.execute(f"ALTER TABLE alerts ADD COLUMN {col} {decl}")
     if "by_user" not in {r[1] for r in c.execute("PRAGMA table_info(acks)")}:  # who checked an item off (empty = automatic / before this column)
         c.execute("ALTER TABLE acks ADD COLUMN by_user TEXT NOT NULL DEFAULT ''")
+    gcols = {r[1] for r in c.execute("PRAGMA table_info(ep_groups)")}
+    if "cls" not in gcols:  # the device class a group IS (policy.class_defs)
+        c.execute("ALTER TABLE ep_groups ADD COLUMN cls TEXT")
+    if "pid" not in gcols:  # the endpoint policy the group follows (scrutiny + alarm switches)
+        c.execute("ALTER TABLE ep_groups ADD COLUMN pid INTEGER")
+    if "sens" not in gcols:  # threshold sensitivity: high / medium / low / custom
+        c.execute("ALTER TABLE ep_groups ADD COLUMN sens TEXT NOT NULL DEFAULT 'medium'")
+    if "via" not in {r[1] for r in c.execute("PRAGMA table_info(ep_members)")}:  # how a device joined: '' = by hand, else the auto-add rule
+        c.execute("ALTER TABLE ep_members ADD COLUMN via TEXT NOT NULL DEFAULT ''")
     c.execute("INSERT OR IGNORE INTO meta VALUES ('schema_version', ?)", (str(SCHEMA_VERSION),))
     return c
 
@@ -306,7 +330,7 @@ def retired_check(root=HERE, disk=True):
 
 
 def cfg_doc(path):
-    """'policy' for <Syn>/policy.json (also host_policy, known_benign, site); None for anything else (incl. *.example.json)."""
+    """'policy' for <Syn>/policy.json (also host_policy, site); None for anything else (incl. *.example.json)."""
     d, f = os.path.split(os.path.abspath(str(path)))
     if d == HERE and f.endswith(".json") and f[:-5] in CFG_DOCS:
         return f[:-5]
@@ -395,12 +419,12 @@ def docs_migrate(dirs, delete=False):
     return n
 
 
-# ------------------------------------------------------------------ cfg (policy / host_policy / known_benign / site)
+# ------------------------------------------------------------------ cfg (policy / host_policy / site)
 # Editable settings, one row per value: (doc, seq, path, vtype, value). path is "section/key/#3" (dict keys escaped, "#n" = list
 # item n); vtype is str|int|float|bool|null, or list|dict for an empty container. seq keeps document order. The dashboard's
 # Policy page edits these as tables; cfg_load() hands the rest of Syn the same dict the JSON files used to give.
 import copy
-CFG_DOCS = ("policy", "host_policy", "known_benign", "site")
+CFG_DOCS = ("policy", "host_policy", "site")  # known_benign was retired: its entries are pinned notes now (kb.db, benignsig.py)
 _cfg_cache = {}
 
 
@@ -1131,6 +1155,179 @@ def registry_ips(c=None):
     for r in c.execute("SELECT doc FROM devices"):
         ips.update(json.loads(r[0]).get("ips") or [])
     return ips
+
+
+# ------------------------------------------------------------------ endpoint policy (dashboard eppolicy.py)
+EP_UNASSIGNED = 0  # the fixed group of devices in no group (new devices land here); it has a policy but no members
+
+
+def ep_groups(c=None):
+    """[{id, name, descr, review, es, vr, updated, by}] - the Unassigned group (id 0) is created on first read."""
+    c = c or _dc()
+    if not c.execute("SELECT 1 FROM ep_groups WHERE id=?", (EP_UNASSIGNED,)).fetchone():
+        with tx(c):
+            c.execute("INSERT OR IGNORE INTO ep_groups(id,name,descr,review,es,vr,updated,by_user) VALUES (?,?,?,1,1,1,?,'')",
+                      (EP_UNASSIGNED, "Unassigned devices", "Devices in no group, including new devices Syn has just found.", time.time()))
+    # review / es / vr come from the group's endpoint policy (the group's own columns only when it has none)
+    return [{"id": r["id"], "name": r["name"], "descr": r["descr"], "pid": r["pid"], "policy": r["pname"], "sens": r["sens"] or "medium",
+             "review": bool(r["preview"] if r["pname"] is not None else r["review"]), "es": bool(r["pes"] if r["pname"] is not None else r["es"]),
+             "vr": bool(r["pvr"] if r["pname"] is not None else r["vr"]),
+             "updated": r["updated"], "by": r["by_user"], "cls": "unclassified" if r["id"] == EP_UNASSIGNED else r["cls"]}
+            for r in c.execute("SELECT g.*, p.name AS pname, p.review AS preview, p.es AS pes, p.vr AS pvr FROM ep_groups g "
+                               "LEFT JOIN ep_policies p ON p.id = g.pid ORDER BY g.id")]
+
+
+def ep_group_set(gid, c=None, **kw):
+    """Set a group's endpoint policy (pid) and / or threshold sensitivity (sens)."""
+    c = c or _dc()
+    with tx(c):
+        for k in ("pid", "sens"):
+            if k in kw:
+                if not c.execute(f"UPDATE ep_groups SET {k}=? WHERE id=?", (kw[k], gid)).rowcount:  # noqa: S608 - k is one of two literals
+                    raise KeyError(gid)
+
+
+def ep_policies(c=None):
+    """[{id, name, descr, review, es, vr, off: [alarm kinds switched off], updated, by}]"""
+    c = c or _dc()
+    off = {}
+    for r in c.execute("SELECT pid, kind FROM ep_policy_off ORDER BY kind"):
+        off.setdefault(r["pid"], []).append(r["kind"])
+    return [{"id": r["id"], "name": r["name"], "descr": r["descr"], "review": bool(r["review"]), "es": bool(r["es"]), "vr": bool(r["vr"]),
+             "off": off.get(r["id"], []), "updated": r["updated"], "by": r["by_user"]} for r in c.execute("SELECT * FROM ep_policies ORDER BY name")]
+
+
+def ep_policy_save(pid, name, descr, review, es, vr, off, by, c=None):
+    """Create (pid None) or update an endpoint policy -> its id."""
+    c = c or _dc()
+    with tx(c):
+        if pid is None:
+            pid = c.execute("INSERT INTO ep_policies(name,descr,review,es,vr,updated,by_user) VALUES (?,?,?,?,?,?,?)",
+                            (name, descr, int(review), int(es), int(vr), time.time(), by)).lastrowid
+        elif not c.execute("UPDATE ep_policies SET name=?, descr=?, review=?, es=?, vr=?, updated=?, by_user=? WHERE id=?",
+                           (name, descr, int(review), int(es), int(vr), time.time(), by, pid)).rowcount:
+            raise KeyError(pid)
+        c.execute("DELETE FROM ep_policy_off WHERE pid=?", (pid,))
+        c.executemany("INSERT INTO ep_policy_off(pid,kind) VALUES (?,?)", [(pid, k) for k in dict.fromkeys(off)])
+        return pid
+
+
+def ep_policy_delete(pid, c=None):
+    c = c or _dc()
+    with tx(c):
+        if c.execute("SELECT 1 FROM ep_groups WHERE pid=?", (pid,)).fetchone():
+            raise ValueError("groups still use this policy: give them another policy first")
+        c.execute("DELETE FROM ep_policy_off WHERE pid=?", (pid,))
+        if not c.execute("DELETE FROM ep_policies WHERE id=?", (pid,)).rowcount:
+            raise KeyError(pid)
+
+
+def ep_group_set_cls(gid, cls, c=None):
+    """Link a group to its device class (one group per class)."""
+    c = c or _dc()
+    with tx(c):
+        c.execute("UPDATE ep_groups SET cls=NULL WHERE cls=? AND id != ?", (cls, gid))
+        c.execute("UPDATE ep_groups SET cls=? WHERE id=?", (cls, gid))
+
+
+def ep_group_save(gid, name, descr, review, es, vr, by, c=None):
+    """Create (gid None) or update a group -> its id. The Unassigned group keeps its name."""
+    c = c or _dc()
+    ep_groups(c)
+    with tx(c):
+        if gid is None:
+            cur = c.execute("INSERT INTO ep_groups(name,descr,review,es,vr,updated,by_user) VALUES (?,?,?,?,?,?,?)",
+                            (name, descr, int(review), int(es), int(vr), time.time(), by))
+            return cur.lastrowid
+        if gid == EP_UNASSIGNED:
+            n = c.execute("UPDATE ep_groups SET descr=?, review=?, es=?, vr=?, updated=?, by_user=? WHERE id=?",
+                          (descr, int(review), int(es), int(vr), time.time(), by, gid)).rowcount
+        else:
+            n = c.execute("UPDATE ep_groups SET name=?, descr=?, review=?, es=?, vr=?, updated=?, by_user=? WHERE id=?",
+                          (name, descr, int(review), int(es), int(vr), time.time(), by, gid)).rowcount
+        if not n:
+            raise KeyError(gid)
+        return gid
+
+
+def ep_group_delete(gid, c=None):
+    """Delete a group; its devices go back to Unassigned. The Unassigned group cannot be deleted."""
+    c = c or _dc()
+    if gid == EP_UNASSIGNED:
+        raise ValueError("the Unassigned group cannot be deleted")
+    with tx(c):
+        c.execute("DELETE FROM ep_members WHERE gid=?", (gid,))
+        c.execute("DELETE FROM ep_rules WHERE gid=?", (gid,))
+        if not c.execute("DELETE FROM ep_groups WHERE id=?", (gid,)).rowcount:
+            raise KeyError(gid)
+
+
+def ep_members(c=None, detail=False):
+    """{device key: group id} for devices placed in a group, by hand or by an auto-add rule (gid EP_UNASSIGNED = kept in
+    Unassigned by hand). A device with no row is not placed yet: the auto-add rules may take it. detail: {key: (gid, via, by)}."""
+    c = c or _dc()
+    if detail:
+        return {r["dev"]: (r["gid"], r["via"], r["by_user"]) for r in c.execute("SELECT dev, gid, via, by_user FROM ep_members")}
+    return {r["dev"]: r["gid"] for r in c.execute("SELECT dev, gid FROM ep_members")}
+
+
+def ep_move(devs, gid, by, c=None, via=""):
+    """Put devices in group gid by hand (EP_UNASSIGNED = keep them in Unassigned; rules no longer move them). gid None =
+    hand them back to the auto-add rules. via: the rule that placed them (automatic placement)."""
+    c = c or _dc()
+    with tx(c):
+        if gid not in (None, EP_UNASSIGNED) and not c.execute("SELECT 1 FROM ep_groups WHERE id=?", (gid,)).fetchone():
+            raise KeyError(gid)
+        c.executemany("DELETE FROM ep_members WHERE dev=?", [(d,) for d in devs])
+        if gid is not None:
+            c.executemany("INSERT INTO ep_members(dev,gid,added,by_user,via) VALUES (?,?,?,?,?)", [(d, gid, time.time(), by, via) for d in devs])
+
+
+def ep_auto_place(rows, c=None):
+    """rows: [(dev, gid, via)] - devices an auto-add rule placed; never overrides a device already placed."""
+    c = c or _dc()
+    with tx(c):
+        c.executemany("INSERT OR IGNORE INTO ep_members(dev,gid,added,by_user,via) VALUES (?,?,?,'auto',?)", [(d, g, time.time(), v) for d, g, v in rows])
+
+
+def ep_rules(c=None):
+    c = c or _dc()
+    return [{"id": r["id"], "gid": r["gid"], "kind": r["kind"], "pattern": r["pattern"], "by": r["by_user"], "added": r["added"]}
+            for r in c.execute("SELECT * FROM ep_rules ORDER BY gid, kind, pattern")]
+
+
+def ep_rule_add(gid, kind, pattern, by, c=None):
+    c = c or _dc()
+    with tx(c):
+        if not c.execute("SELECT 1 FROM ep_groups WHERE id=? AND id != ?", (gid, EP_UNASSIGNED)).fetchone():
+            raise KeyError(gid)
+        cur = c.execute("INSERT OR IGNORE INTO ep_rules(gid,kind,pattern,added,by_user) VALUES (?,?,?,?,?)", (gid, kind, pattern, time.time(), by))
+        return cur.lastrowid if cur.rowcount else None
+
+
+def ep_rule_delete(rid, c=None):
+    c = c or _dc()
+    with tx(c):
+        if not c.execute("DELETE FROM ep_rules WHERE id=?", (rid,)).rowcount:
+            raise KeyError(rid)
+
+
+def ep_decision_put(rows, keep_s=30 * 86400, c=None):
+    """rows: [(eid, doc)] - why a review did / did not search Elasticsearch or Velociraptor (latest per event)."""
+    c = c or _dc()
+    now = time.time()
+    with tx(c):
+        c.executemany("INSERT OR REPLACE INTO ep_decisions(eid,ts,doc) VALUES (?,?,?)", [(e, now, json.dumps(d)) for e, d in rows])
+        c.execute("DELETE FROM ep_decisions WHERE ts < ?", (now - keep_s,))
+
+
+def ep_decision_get(eids, c=None):
+    c = c or _dc()
+    eids = [str(e) for e in eids or []][:500]
+    if not eids:
+        return {}
+    return {r["eid"]: {**json.loads(r["doc"]), "at": r["ts"]} for r in
+            c.execute("SELECT eid, ts, doc FROM ep_decisions WHERE eid IN (SELECT value FROM json_each(?))", (json.dumps(eids),))}
 
 
 # ------------------------------------------------------------------ host baseline (hosts.py / osq.py)

@@ -34,7 +34,8 @@ and `dashboard/app/lateral.py` (admin sessions and link scores).
 | Open Fix-list issues, with occurrence counts across **all** snapshots | `issues.track()` plus software-scan findings |
 | Zones, device classes, allow list | network policy (More → Settings) |
 | Cleared segmentation flows (ack type `seg`) | ack store |
-| Known-benign IDS signatures, beacon domains, names | Known benign list (More → Settings) |
+| Known-benign IDS signatures | Pinned notes with a benign IDS signature, per device (Security → Pinned notes) |
+| Beacon domains, IP names | Pinned notes (Security → Pinned notes) |
 | Crown-jewel hosts, endpoint-name→IP map | Site settings (More → Settings) |
 
 Because scores are computed on request, picking an older snapshot recomputes risk for that snapshot. Clearing a
@@ -197,7 +198,7 @@ The admin-login points are added after the first cap, and the total is capped at
 
 Only the first matching rule applies:
 
-1. **Override.** Crown-jewel hosts listed in the site setting `crown_jewels` (with a reason) are 5. The **UniFi
+1. **Override.** Crown-jewel hosts (pinned notes flagged *crown jewel*, with the reason) are 5. The **UniFi
    gateway** entity is 5.
 2. **DMZ** host: 3. It is isolated by design, but becomes a pivot point if segmentation leaks.
 3. **Endpoint known only by host name** (Elastic agent, no device IP): 4.
@@ -306,8 +307,9 @@ Host risk bubbles use the newest nightly snapshot, not the picked periods.
 - **Clear an expected segmentation flow** (checkbox on Posture, the Fix list or Lateral movement). This removes
   the issue, the violation and its reach points. To make it permanent for everyone, add it to the network policy `allow` list
   `allow`.
-- **Mark noise as known-benign.** IDS signatures and beacon domains in the Known benign list stop adding threat
-  points.
+- **Mark noise as known-benign.** A pinned note with a benign IDS signature on the device that generates it (Security →
+  Pinned notes) stops that signature adding threat points for that device only; a pinned note clearing a beacon domain does
+  the same for beaconing.
 - **Close visibility gaps.** Add the device to the inventory, install or repair the Elastic agent, and stop DNS
   bypass.
 - **Classify devices.** An unclassified device falls back to its zone's impact. Setting its class in
@@ -360,7 +362,7 @@ All weights are module-level constants:
 | Severity bases | `risk.SEV_BASE` |
 | Kind factors and their reasons | `risk.KIND_FACTOR` |
 | Impact by class / zone | `risk.IMPACT_BY_CLASS`, `risk.IMPACT_BY_ROLE` |
-| Crown jewels (site-specific) | Settings → Site → `crown_jewels: {"<ip>": "<why>"}` |
+| Crown jewels (site-specific) | Security → Pinned notes → a host / IP note with the setting *Crown jewel* |
 | Component caps and per-signal points | inline in `risk.compute()` |
 | Admin-session thresholds | `lateral.admin_sessions()` |
 | Edge level weights | `lateral.SEV_W` |

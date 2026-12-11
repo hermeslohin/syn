@@ -281,14 +281,11 @@ class CfgValidate(unittest.TestCase):
                 self.bad("site", {**s, k: v})
         self.assertIsNone(cfg_validate("site", {**s, "internal_cidr": "192.0.2.0/24", "internal_prefixes": ["192.0.2."]}))
 
-    def test_known_benign_shape(self):
-        """known_benign rejects signatures or names that are not tables (including a missing one).
+    def test_known_benign_retired(self):
+        """known_benign is no longer a settings document (signatures, domains and names are pinned notes).
         REQ: SET-48"""
-        kb = template("known_benign")
-        self.bad("known_benign", {**kb, "signatures": ["GPL ICMP PING"]})
-        self.bad("known_benign", {**kb, "names": "gateway"})
-        self.bad("known_benign", {k: v for k, v in kb.items() if k != "names"})
-
+        import store
+        self.assertNotIn("known_benign", store.CFG_DOCS)
 
 # ---------------------------------------------------------------- /api/config/cfg handler
 class CfgPostHandler(unittest.TestCase):
@@ -360,13 +357,13 @@ class CfgPostHandler(unittest.TestCase):
     def test_oversized_and_non_admin(self):
         """A request body over the 64 KB cap is refused before parsing (so the 400000 value cap is never reached) and a defender gets 403.
         REQ: SET-50"""
-        before = store.cfg_load("known_benign")
-        big = json.dumps({"doc": "known_benign", "path": ["names", "x"], "value": "a" * 70000}).encode()
+        before = store.cfg_load("site")
+        big = json.dumps({"doc": "site", "path": ["site_name"], "value": "a" * 70000}).encode()
         code, r = post("/api/config/cfg", None, raw=big)
         self.assertEqual(code, 413, r)
-        code, r = post("/api/config/cfg", {"doc": "known_benign", "path": ["names", "x"], "value": "y"}, role="defender")
+        code, r = post("/api/config/cfg", {"doc": "site", "path": ["site_name"], "value": "y"}, role="defender")
         self.assertEqual(code, 403)
-        self.assertEqual(store.cfg_load("known_benign"), before)
+        self.assertEqual(store.cfg_load("site"), before)
 
 
 # ---------------------------------------------------------------- auto-tune

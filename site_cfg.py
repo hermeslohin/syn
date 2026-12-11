@@ -10,9 +10,9 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULTS = {
     "site_name": "netmon", "own_domains": [], "internal_cidr": "10.0.0.0/8", "internal_prefixes": ["10."],
     "es_url": "https://127.0.0.1:9200", "sensor_ip": "", "self_ip": "", "self_host": "", "gateway_name": "gateway",
-    "gateway_dns_ip": "", "unifi_console_ip": "", "home_wan": "", "vpn_prefixes": [], "honeypot_ips": [],
-    "admin_workstations": "your admin workstation", "host_ips": {}, "display_names": {}, "crown_jewels": {},
-    "game_ports": {}, "vapid_contact": "mailto:admin@example.invalid", "github_user": "", "github_repo": "",
+    "gateway_dns_ip": "", "unifi_console_ip": "", "home_wan": "", "vpn_prefixes": [],
+    "admin_workstations": "your admin workstation", "host_ips": {}, "display_names": {},
+    "vapid_contact": "mailto:admin@example.invalid", "github_user": "", "github_repo": "",
     "image_repo": "", "sensitive_terms": [],
     "event_window_minutes": 10,  # lookback.py: correlation window, review lookback and settle wait (2-120 min)
     "push_wait_for_ai": True,  # pushgate.py: urgent phone pushes wait for the event reviewer's group verdict
@@ -86,7 +86,7 @@ def is_internal(ip):
 def public():
     """Subset safe to hand to the (authenticated) browser."""
     s = load()
-    return {k: s[k] for k in ("site_name", "internal_prefixes", "host_ips", "display_names", "honeypot_ips", "self_host",
+    return {k: s[k] for k in ("site_name", "internal_prefixes", "host_ips", "display_names", "self_host",
                               "sensor_ip", "admin_workstations", "kibana_url", "kibana_data_view", "unifi_web_url", "unifi_paths")}
 
 

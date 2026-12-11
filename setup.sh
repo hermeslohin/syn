@@ -25,11 +25,14 @@ done
 docker info >/dev/null 2>&1 && ok "docker usable by $(id -un)" || bad "docker not usable by $(id -un) (add the user to the docker group)"
 
 echo "== settings (SQLite cfg table; edit on the dashboard: More > Settings)"
-for f in site policy host_policy known_benign; do
+for f in site policy host_policy; do
   if python3 -c "import sys; sys.path.insert(0,'$NM'); import store; sys.exit(0 if store.cfg_has('$f') else 1)" 2>/dev/null; then ok "$f settings"
   elif [ $CHECK = 1 ]; then bad "$f settings missing"
   else python3 "$NM/store.py" cfg-import "$f" "$NM/$f.example.json" >/dev/null && warn "$f settings loaded from the template - EDIT them for your network (dashboard: More > Settings)"; fi
 done
+if [ $CHECK = 0 ]; then  # rule lists, honeypots, crown jewels, game ports live as pinned notes (Security > Pinned notes)
+  STATE_DIR="$NM/dashboard/state" NETMON_DIR="$NM" python3 "$NM/dashboard/app/kb.py" seed-settings >/dev/null && ok "settings lists moved to pinned notes"
+fi
 echo "== local config (git-ignored, from *.example.json)"
 for f in sec_accepted; do
   if [ -f "$NM/$f.json" ]; then ok "$f.json"

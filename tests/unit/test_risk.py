@@ -447,7 +447,11 @@ class HostScoreTests(_Patch, unittest.TestCase):
                            {"severity": "low", "device": t, "kind": "odd-hours"},
                            {"severity": "high", "device": t, "kind": "segmentation"},
                            {"severity": "low", "device": t, "kind": "legacy-tls"}]}
-        kb = {"signatures": {"ET POLICY": "noise"}, "beacon_domains": {"example.com": "cdn"}}
+        import benignsig
+        other = IP["phone"]  # a benign rule for ANOTHER device must not hide the laptop's alert
+        kb = {"_benign_rules": [benignsig.Rule(1, "ET POLICY", "ip:" + t, "lap", {t}, "noise"),
+                                benignsig.Rule(2, "ET TROJAN", "ip:" + other, "phone", {other}, "other device")],
+              "_beacon_rules": [benignsig.Rule(3, "example.com", "dom:example.com", "example.com", None, "cdn")]}
         h = host(self.compute(raw, analysis=an, kb=kb), t)
         self.assertEqual(h["components"]["threat"], 6 + 1 + 3 + 3)
         texts = [d["text"] for d in h["drivers"]]

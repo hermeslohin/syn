@@ -478,6 +478,17 @@ class EventReviewer(Base):
         self.bad_unchanged(a, [("/api/llm/websearch", {"enabled": True, "max": 11}), ("/api/llm/websearch", {"enabled": True, "max": None})],
                            lambda: self.cfg("web_search"))
 
+    def test_reuse_hours_saved(self):
+        """Verdict reuse window: saved in hours (0 = never); out of range is a 400 and changes nothing.
+        REQ: LLM-23, SET-66"""
+        a = admin()
+        for h in (6, 0, 24):
+            self.assertEqual(self.ok(a, "/api/llm/reuse", {"hours": h})["reuse"]["hours"], h)
+            self.assertEqual(self.cfg("reuse")["hours"], h)
+        code, _, _ = a.post("/api/llm/reuse", {"hours": 999})
+        self.assertEqual(code, 400)
+        self.assertEqual(self.cfg("reuse")["hours"], 24)
+
     def test_lookup_plan_and_chat_es_saved(self):
         """The look-ups-first switch and the Ask AI Elasticsearch switch are saved both ways.
         REQ: SET-66"""
@@ -564,7 +575,7 @@ class SettingsDocs(Base):
         a = admin()
         code, body, _ = a.get("/api/config/cfg?doc=policy")
         self.assertEqual(code, 200)
-        self.assertEqual(set(body["docs"]), {"policy", "host_policy", "known_benign", "site"})
+        self.assertEqual(set(body["docs"]), {"policy", "host_policy", "site"})
         self.assertIn("upload_spike", body["data"])
         r = self.ok(a, "/api/config/cfg", {"doc": "policy", "path": ["upload_spike", "min_mb"], "value": 31})
         self.assertGreater(r["rows"], 0)

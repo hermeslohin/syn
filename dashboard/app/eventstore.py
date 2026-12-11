@@ -13,6 +13,7 @@ _ROOT = os.environ.get("NETMON_DIR", "/netmon")
 if os.path.isdir(_ROOT) and _ROOT not in sys.path:
     sys.path.append(_ROOT)
 import store
+import eppolicy
 
 _lock = threading.Lock()
 SEV_RANK = {"critical": 0, "high": 0, "urgent": 0, "medium": 1, "low": 2, "info": 3}
@@ -275,14 +276,43 @@ def gkey(eid):
 VARIANT_REVIEW_H = float(os.environ.get("NETMON_VARIANT_REVIEW_H", "0"))
 
 
-def open_events(types=None, sev=None, q=None, limit=2000, merge=False, exclude=None, ids_only=False):
+def _iso(t):
+    return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(t))
+
+
+def in_window(c, since=None, until=None):
+    """Event ids that happened inside [since, until] (epoch s; None = open end): a firing whose Elasticsearch record
+    times (else its report window, else when Syn saw it) overlap the window, or, for events without stored firings
+    (inventory, gateway, code-scan, status), a first..last seen span that overlaps it. None when no bound is given."""
+    if since is None and until is None:
+        return None
+    s, u = float(since if since is not None else 0), float(until if until is not None else 4e9)
+    si, ui = _iso(s), _iso(u)
+    ok = {r[0] for r in c.execute(
+        "SELECT DISTINCT eid FROM event_fires WHERE (COALESCE(et1,t1) IS NOT NULL AND COALESCE(et1,t1) >= ? AND COALESCE(et0,t0,et1,t1) <= ?)"
+        " OR (COALESCE(et1,t1) IS NULL AND seen >= ? AND seen <= ?)", (s, u, si, ui + "\uffff"))}
+    fired = {r[0] for r in c.execute("SELECT DISTINCT eid FROM event_fires WHERE eid IN (SELECT eid FROM events WHERE resolved=0)")}
+    for r in c.execute("SELECT eid, et0, et1, first_seen, last_seen FROM events WHERE resolved=0"):
+        if r["eid"] in fired or r["eid"] in ok:
+            continue
+        if r["et1"] is not None:
+            if r["et1"] >= s and (r["et0"] if r["et0"] is not None else r["et1"]) <= u:
+                ok.add(r["eid"])
+        elif str(r["last_seen"] or "") >= si and str(r["first_seen"] or "") <= ui + "\uffff":
+            ok.add(r["eid"])
+    return ok
+
+
+def open_events(types=None, sev=None, q=None, limit=2000, merge=False, exclude=None, ids_only=False, since=None, until=None):
     """Unchecked, unresolved events (any age), most severe then newest first. Repeats of one condition are one row.
     exclude: event types left out entirely (rows, counts and total), e.g. {'vuln'} for the Open events page, whose
     Fix-list items live on the Fix list page instead.
+    since / until (epoch s): only conditions with a variant that happened in that window (the header time range; in_window).
     ids_only: just [{"eid", "members", "last_sid"}] of every row (the event reviewer's work list, corr_llm.open_rows)."""
     c = _c()
     acks = store.acks_load(c)
     alert_ok = {r[0] for r in c.execute("SELECT id FROM alerts WHERE cleared=0 AND held=0 AND source!='review'")}
+    win = in_window(c, since, until)
     groups = {}
     for r in c.execute("SELECT * FROM events WHERE resolved=0 ORDER BY COALESCE(t1,0), last_seen"):  # oldest -> newest
         eid = r["eid"]
@@ -299,6 +329,8 @@ def open_events(types=None, sev=None, q=None, limit=2000, merge=False, exclude=N
     out, counts, vv = [], {}, {}
     vcut = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(time.time() - VARIANT_REVIEW_H * 3600)) if VARIANT_REVIEW_H > 0 else ""
     for gk, g in groups.items():
+        if win is not None and not any(m["eid"] in win for m in g["members"]):
+            continue
         newest = g["members"][-1]
         refs = ack_refs(newest["eid"])
         grp = gk != newest["eid"]
@@ -514,8 +546,8 @@ def detail(eid):
             ts = [(a, b) for a, b in ts if a]
             x["span"] = [min(a for a, _ in ts), max(b for _, b in ts)] if ts else None
     return {"fires": fires, "fires_since": since, "occurrences": occ[:500], "n_occurrences": len(occ), "by_event": by, "events": ev,
-            "decisions": DI, "vr": corr_llm.vr_view(fe),
-            "inputs_since": corr_llm.decision_inputs_since()}
+            "decisions": DI, "vr": corr_llm.vr_view(fe), "policy": eppolicy.decisions(fe), "reuse": corr_llm.reuse_view(list(dict.fromkeys(fe + members))),
+            "repeats": corr_llm.repeat_view(fires), "inputs_since": corr_llm.decision_inputs_since()}
 
 
 def variant_detail(eid):
@@ -563,7 +595,7 @@ def variant_detail(eid):
         print(f"variant_detail research: {e}", file=sys.stderr)
     rows = [r for r in _c().execute("SELECT eid, label, first_seen, last_seen, n, et0, et1 FROM events WHERE eid=?", (eid,))]
     return {"eid": eid, "event": dict(rows[0]) if rows else None, "class": cl, "web": web, "es": es, "note": note,
-            "by_event": {eid: by}, "decisions": {eid: DI.get(eid, [])}, "events": ev, "vr": corr_llm.vr_view([eid])}
+            "by_event": {eid: by}, "decisions": {eid: DI.get(eid, [])}, "events": ev, "vr": corr_llm.vr_view([eid]), "policy": eppolicy.decisions([eid])}
 
 
 def one(cands):
@@ -831,6 +863,8 @@ def posture_items(raw, analysis):
     mac2ip = {str(d.get("mac", "")).lower(): ip for ip, d in devices.items() if d.get("mac")}
     out = []
     for f in analysis.get("findings") or []:
+        if f.get("kind") in ("ti-domain", "ti-ip-out", "ti-ip-out-reputation"):
+            continue  # the page shows these under their threat-intel event (ti|dom / ti|out, added below)
         dev = str(f.get("device") or "")
         ip = dev if re.fullmatch(r"[\d.]+", dev) else mac2ip.get(dev.lower(), "")
         out.append({"eid": f"f|{f.get('kind')}|{dev}|{f.get('detail', '')}", "type": "finding", "label": f.get("detail", ""),
