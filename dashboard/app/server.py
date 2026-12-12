@@ -22,7 +22,7 @@ import notes_consolidate
 from http.cookies import SimpleCookie
 import glob, gzip, json, os, re, ssl, sys, threading, time
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
-from urllib.parse import urlparse, parse_qs
+from urllib.parse import urlparse, parse_qs, quote
 
 ROOT = os.environ.get("NETMON_DIR", "/netmon")
 # Access control (docs/ACCESS_CONTROL.md). The role lives in users.json (auth.py); NETMON_ADMINS is no longer used.
@@ -132,6 +132,11 @@ import integrations  # noqa: E402  /netmon/integrations.py: Elasticsearch + UniF
 SELF_IP, SELF_HOST = SITE.get("self_ip") or "", SITE.get("self_host") or "netmon-host"
 _ack_lock = threading.Lock()
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
+AFB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "afb")  # Attack Flow Builder (MITRE CTID), built into the image
+AFB_MIME = {".html": "text/html; charset=utf-8", ".js": "application/javascript", ".css": "text/css", ".json": "application/json",
+            ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon", ".woff2": "font/woff2", ".woff": "font/woff",
+            ".ttf": "font/ttf", ".zip": "application/zip", ".wasm": "application/wasm", ".bin": "application/octet-stream"}
+HOST_RE = re.compile(r"^[A-Za-z0-9.-]{1,253}(:\d{1,5})?$|^\[[0-9A-Fa-f:.]{2,45}\](:\d{1,5})?$")
 
 
 def _build_hash():
@@ -1394,6 +1399,25 @@ class H(BaseHTTPRequestHandler):
             if role != "admin" and u.path.startswith(ADMIN_POST) and not (role == "defender" and u.path in DEFENDER_POST):
                 print(f"access denied: {user} ({role}) POST {u.path}", file=sys.stderr)
                 return self._json({"error": "only an admin can change settings, users or models"}, 403)
+            if u.path == "/api/reports":  # Reports page: start a report job (runs in the background) or delete one
+                if role not in ("admin", "defender"):
+                    return self._json({"error": "only an admin or defender can build reports"}, 403)
+                import reportbuilder
+                if str(body.get("action", "")).startswith("queue_"):  # the incident queue: events waiting to go into one report
+                    try:
+                        return self._json({"ok": True, "queue": reportbuilder.queue_edit(user, str(body["action"]), body.get("eid"))})
+                    except ValueError as e:
+                        return self._json({"error": str(e)[:300]}, 400)
+                if body.get("action") == "delete":
+                    ok = reportbuilder.delete(str(body.get("id", ""))[:40], user, role == "admin")
+                    return self._json({"ok": ok}, 200 if ok else 404)
+                try:
+                    opts = reportbuilder.clean_opts(body)
+                    rid = reportbuilder.start(user, opts)
+                except (ValueError, RuntimeError) as e:
+                    return self._json({"error": str(e)[:300]}, 400)
+                print(f"report {rid}: {user} started a {opts['mode']} report ({opts['scope']})", file=sys.stderr)
+                return self._json({"ok": True, "id": rid})
             if u.path == "/api/logout":
                 self._pending_cookies = [f"{self.COOKIE}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Strict"]
                 return self._json({"ok": True})
@@ -2200,6 +2224,70 @@ class H(BaseHTTPRequestHandler):
                 if not admin:
                     return self._json({"admin": False})
                 return self._json({**integrations.public(), "admin": True})
+            if path == "/api/reports":  # Reports page: report jobs (own; admin sees all) + the models each mode would use
+                if role not in ("admin", "defender"):
+                    return self._json({"error": "only an admin or defender can build reports"}, 403)
+                import reportbuilder
+                return self._json({"reports": reportbuilder.listing(user, admin), "models": reportbuilder.models(), "queue": reportbuilder.queue_list(user),
+                                   "queue_max": reportbuilder.MAX_QUEUE,
+                                   "sections": {k: v[0] for k, v in reportbuilder.SECTIONS.items()}, "appendices": reportbuilder.APPENDICES,
+                                   "labels": reportbuilder._event_labels([e[:600] for e in q.get("eid", [])[:25]]) if q.get("eid") else {}})
+            if path == "/api/report/file":  # one built report as a page (inline: opens in the tab, also on iOS Safari) or ?dl=1 download
+                if role not in ("admin", "defender"):
+                    return self._json({"error": "only an admin or defender can read reports"}, 403)
+                import reportbuilder
+                r = reportbuilder.get((q.get("id") or [""])[0], user, admin)
+                if not r:
+                    return self._json({"error": "no such report"}, 404)
+                self._aud.update(act="report.download", target=r["id"])
+                if r["status"] != "done":
+                    return self._send(200, reportbuilder.pending_page(r), "text/html; charset=utf-8")
+                if (q.get("dl") or [""])[0] == "1":
+                    fn = re.sub(r"[^A-Za-z0-9.]+", "-", r["title"] or "report").strip("-.")[:80] or "report"
+                    self._extra_headers = [("Content-Disposition", f'attachment; filename="syn-{fn}.html"')]
+                return self._send(200, reportbuilder.restyle(r["html"]), "text/html; charset=utf-8")
+            if path.startswith("/api/report/flow/"):  # a report's Attack Flow (STIX 2.1 bundle): /api/report/flow/<id>/<name>.json[?dl=1]
+                if role not in ("admin", "defender"):
+                    return self._json({"error": "only an admin or defender can read reports"}, 403)
+                import reportbuilder
+                r = reportbuilder.get((path.split("/") + [""] * 5)[4], user, admin)
+                if not r or not r.get("flow"):
+                    return self._json({"error": "this report has no attack flow"}, 404)
+                self._aud.update(act="report.download", target=r["id"])
+                if (q.get("dl") or [""])[0] == "1":
+                    self._extra_headers = [("Content-Disposition", f'attachment; filename="syn-{reportbuilder.flow_name(r)}"')]
+                return self._send(200, r["flow"], "application/json; charset=utf-8")
+            if path == "/api/report/afb":  # open a report's Attack Flow in the bundled Attack Flow Builder
+                if role not in ("admin", "defender"):
+                    return self._json({"error": "only an admin or defender can read reports"}, 403)
+                import reportbuilder
+                r = reportbuilder.get((q.get("id") or [""])[0], user, admin)
+                host = self.headers.get("Host") or ""
+                if not r or not r.get("flow"):
+                    return self._json({"error": "this report has no attack flow"}, 404)
+                if not HOST_RE.match(host):
+                    return self._json({"error": "bad Host header"}, 400)
+                if not os.path.isfile(os.path.join(AFB, "index.html")):
+                    return self._json({"error": "Attack Flow Builder is not installed in this dashboard image"}, 404)
+                src = f"https://{host}/api/report/flow/{r['id']}/{reportbuilder.flow_name(r)}"  # the builder needs an absolute URL
+                self.send_response(302)
+                self.send_header("Location", "/afb/?src=" + quote(src, safe=""))
+                self.send_header("Content-Length", "0")
+                self._sec_headers()
+                self.end_headers()
+                return None
+            if path == "/afb" or path.startswith("/afb/"):  # Attack Flow Builder (static app; loads flows from this origin only)
+                if role not in ("admin", "defender"):
+                    return self._send(403, "only an admin or defender can use Attack Flow Builder", "text/plain")
+                rel = path[len("/afb/"):] or "index.html"
+                fn = os.path.normpath(os.path.join(AFB, rel))
+                if not (fn.startswith(AFB + os.sep) and os.path.isfile(fn)):
+                    return self._send(404, "not found", "text/plain")
+                ext = os.path.splitext(fn)[1].lower()
+                with open(fn, "rb") as f:
+                    body = f.read()
+                return self._send(200, body, AFB_MIME.get(ext, "application/octet-stream"),
+                                  "public, max-age=31536000, immutable" if "/assets/" in fn[len(AFB):] else "no-cache")
             if path == "/api/config/tune":  # auto-tune: recommendations only, nothing is saved
                 if not admin:
                     return self._json({"error": "only an admin can auto-tune"}, 403)

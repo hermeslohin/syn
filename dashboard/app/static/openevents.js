@@ -312,7 +312,7 @@
     back.innerHTML = `<div class="modal oe-modal" role="dialog" aria-label="Event detail">
       <div class="oe-head"><div style="flex:1;min-width:0"><div class="oe-title">${linkifyIps(x.label)}</div>
         <div class="small muted">${badge(x.sev || "low")} ${esc(kindOf(x.type)[1] || x.type)} · first occurred ${occ(x.et0, x.first_seen)} · last occurred ${occ(x.et1, x.last_seen)} · ${x.rangeOnly && !x.n ? `<span title="This row comes only from the time range's own report: the review job has not stored it as an event, so there is no firing history">not in the event store (this time range only)</span>` : `seen ${x.n}×`}${x.repeats > 1 ? ` · <span class="oe-var" title="Same condition, but the numbers in the text differ between reports (counts, ports, bytes). Each firing below is tagged with its variant.">${x.repeats} variants</span>` : ""}</div></div>
-        <div class="oe-tools">${noteBtn(x.eid)}${askBtn(askKind, x.label, itemOf(x))}${pivBtn(pivKind, pivItem(x))}
+        <div class="oe-tools">${noteBtn(x.eid)}${askBtn(askKind, x.label, itemOf(x))}${pivBtn(pivKind, pivItem(x))}${typeof reportBtn === "function" ? reportBtn(x.eid) + queueBtn(x.eid) : ""}
           ${x.link ? `<a class="small" href="${esc(x.link)}" title="Open the page this event comes from">open source ↗</a>` : ""}
           <button type="button" class="oe-x" aria-label="Close">✕</button></div></div>
       ${aiBadges ? `<div class="oe-ais">${aiBadges}</div>` : ""}
